@@ -44,9 +44,9 @@ monitor do not. Supported drivers:
   `/sys/devices/platform/applesmc.768/`.
 
 Set `FAN_DIR` for any other location. Both fan services write `fanN_manual`
-and `fanN_output`; read access alone is not enough. Neither writes `fanN_min`,
-which the driver also exposes writable: the SMC keeps a changed minimum after
-the kit stops.
+and `fanN_output`; read access alone is not enough. Neither writes `fanN_min`.
+The driver exposes it writable, but the Mac mini 2018 rejects the write with
+`EIO`, and its effect on other models is unverified.
 
 [T2FanRD](https://github.com/GnomedDev/T2FanRD) is an alternative fan daemon.
 Do not run it together with `t2-fan-full` or `t2-fan-curve`: both write the
@@ -113,8 +113,11 @@ edit, for example `systemctl restart t2-fan-curve`.
   `FAN_CURVE_STEP_DOWN_RPM` per interval.
 - An unreadable temperature or a failed sysfs write sets every fan to maximum
   until both work again.
-- On stop, including a crash, the fans return to firmware control
-  (`ExecStopPost`). systemd restarts the daemon after 5 s.
+- On stop, including a crash of the daemon, the fans return to firmware
+  control (`ExecStopPost`). systemd restarts the daemon after 5 s.
+- A kernel panic or power loss runs no stop action, and the SMC keeps the last
+  manual target. Unloading the driver also returns every fan to firmware
+  control.
 
 The CPU throttles itself at its own thermal limit whatever the fan does.
 
