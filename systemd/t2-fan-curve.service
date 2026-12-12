@@ -1,0 +1,15 @@
+[Unit]
+Description=Set fan speed from CPU temperature (curve in /etc/default/t2-thermal-kit)
+After=systemd-modules-load.service
+Conflicts=t2-fan-full.service
+
+[Service]
+ExecStart=@LIBDIR@/bin/fan-curve.sh
+# Firmware control after any stop, including a crash or SIGKILL
+ExecStopPost=-@LIBDIR@/bin/fan-full.sh restore
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

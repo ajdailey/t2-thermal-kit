@@ -1,0 +1,11 @@
+[Unit]
+Description=Log CPU power, throttling, temperature and fan speed
+After=t2-power-cap.service t2-fan-full.service t2-fan-curve.service
+
+[Service]
+ExecStart=@LIBDIR@/bin/thermal-monitor.sh
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

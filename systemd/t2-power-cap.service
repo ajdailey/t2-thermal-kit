@@ -1,0 +1,15 @@
+[Unit]
+Description=Cap CPU package power (limits in /etc/default/t2-thermal-kit)
+After=systemd-modules-load.service
+# thermald --adaptive raises the limits again
+Conflicts=thermald.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=@LIBDIR@/bin/power-cap.sh apply
+ExecReload=@LIBDIR@/bin/power-cap.sh apply
+ExecStop=@LIBDIR@/bin/power-cap.sh restore
+
+[Install]
+WantedBy=multi-user.target

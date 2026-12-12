@@ -1,0 +1,12 @@
+# Root-level notes stay local. Files under docs/ are committed, since this
+# pattern is anchored to the root.
+/*.md
+!README.md
+
+# Editor, tooling and OS
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+.DS_Store

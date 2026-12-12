@@ -1,0 +1,7 @@
+# Linux-only deliverable: LF everywhere.
+* text=auto eol=lf
+
+*.sh      text diff=bash
+*.service text
+*.conf    text
+*.md      text diff=markdown

@@ -1,0 +1,14 @@
+[Unit]
+Description=Run every fan at a fixed speed (FAN_RPM in /etc/default/t2-thermal-kit)
+After=systemd-modules-load.service
+Conflicts=t2-fan-curve.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=@LIBDIR@/bin/fan-full.sh apply
+ExecReload=@LIBDIR@/bin/fan-full.sh apply
+ExecStop=@LIBDIR@/bin/fan-full.sh restore
+
+[Install]
+WantedBy=multi-user.target

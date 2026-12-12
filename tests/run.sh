@@ -1,0 +1,248 @@
+#!/usr/bin/env bash
+# Runs every test against a fake sysfs tree in a temporary directory. Needs no
+# root, no Apple hardware and no running systemd: install.sh runs in --dry-run
+# with a stub systemctl.
+#
+#   tests/run.sh
+set -uo pipefail
+REPO=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+TMP=$(mktemp -d)
+trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$TMP"' EXIT
+# Results go to a file: the step() tests run in a subshell.
+RESULTS=$TMP/results
+ok()   { echo PASS >> "$RESULTS"; echo "[PASS] $1"; }
+bad()  { echo FAIL >> "$RESULTS"; echo "[FAIL] $1"; }
+eq()   { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected '$3', got '$2'"; fi; }
+has()  { if grep -qF -- "$3" <<<"$2"; then ok "$1"; else bad "$1: no '$3' in output:"; awk '{print "    " $0}' <<<"$2"; fi; }
+hasnt() { if grep -qF -- "$3" <<<"$2"; then bad "$1: unexpected '$3' in output"; else ok "$1"; fi; }
+# Waits up to 5 s for file $1 to read $2.
+wait_for() { local i; for i in $(seq 50); do [ "$(cat "$1" 2>/dev/null)" = "$2" ] && return 0; sleep 0.1; done; return 1; }
+
+# Fake sysfs under $1: RAPL zone, two fans, coretemp, two cores with two threads each.
+mksys() {
+  local r=$1/sys z f c
+  z=$r/class/powercap/intel-rapl:0; mkdir -p "$z"
+  echo 100000000 > "$z/constraint_0_power_limit_uw"; echo 125000000 > "$z/constraint_1_power_limit_uw"
+  echo 1000000000 > "$z/energy_uj"; echo 262143328850 > "$z/max_energy_range_uj"
+  f=$r/bus/acpi/devices/APP0001:00; mkdir -p "$f"
+  echo 1700 > "$f/fan1_min"; echo 4400 > "$f/fan1_max"; echo 1800 > "$f/fan1_input"; echo 1700 > "$f/fan1_output"; echo 0 > "$f/fan1_manual"
+  echo 1000 > "$f/fan2_min"; echo 5000 > "$f/fan2_max"; echo 1100 > "$f/fan2_input"; echo 1000 > "$f/fan2_output"; echo 0 > "$f/fan2_manual"
+  # fanN_min is the SMC minimum and outlives the kit; min_untouched checks this date.
+  touch -d 2000-01-01 "$f"/fan*_min
+  mkdir -p "$r/class/hwmon/hwmon0" "$r/class/hwmon/hwmon3"
+  echo acpitz > "$r/class/hwmon/hwmon0/name"; echo 99000 > "$r/class/hwmon/hwmon0/temp1_input"
+  echo coretemp > "$r/class/hwmon/hwmon3/name"
+  echo "Core 0" > "$r/class/hwmon/hwmon3/temp1_label"; echo 30000 > "$r/class/hwmon/hwmon3/temp1_input"
+  echo "Package id 0" > "$r/class/hwmon/hwmon3/temp2_label"; echo 55000 > "$r/class/hwmon/hwmon3/temp2_input"
+  for c in 0 1 2 3; do
+    mkdir -p "$r/devices/system/cpu/cpu$c/topology" "$r/devices/system/cpu/cpu$c/thermal_throttle"
+    echo "$((c % 2)),$((c % 2 + 2))" > "$r/devices/system/cpu/cpu$c/topology/thread_siblings_list"
+    echo "$((c + 10))" > "$r/devices/system/cpu/cpu$c/thermal_throttle/core_throttle_count"
+  done
+  echo 7 > "$r/devices/system/cpu/cpu0/thermal_throttle/package_throttle_count"
+  echo 1234 > "$r/devices/system/cpu/cpu0/thermal_throttle/package_throttle_total_time_ms"
+}
+
+# Fails when anything wrote a fanN_min since mksys.
+min_untouched() {
+  local m d=ok
+  for m in "$F"/fan*_min; do [ "$(date -r "$m" +%F)" = 2000-01-01 ] || d="$m written"; done
+  eq "$1: fanN_min never written" "$d" ok
+}
+
+# Fresh tree in $R; settings from the shipped file with $@ appended.
+setup() {
+  R=$TMP/$1; shift; rm -rf "$R"; mkdir -p "$R"; mksys "$R"
+  F=$R/sys/bus/acpi/devices/APP0001:00
+  RAPL=$R/sys/class/powercap/intel-rapl:0
+  { cat "$REPO/t2-thermal-kit.conf"; printf '%s\n' "FAN_WAIT_S=0" "$@"; } > "$R/conf"
+  export T2TK_SYSFS=$R T2TK_CONF=$R/conf
+}
+
+echo "== power-cap.sh"
+setup cap
+out=$("$REPO/bin/power-cap.sh" apply 2>&1); eq "apply rc" $? 0
+eq "apply PL1" "$(cat "$RAPL/constraint_0_power_limit_uw")" 65000000
+eq "apply PL2" "$(cat "$RAPL/constraint_1_power_limit_uw")" 65000000
+has "apply reports limits" "$out" "PL1=65 W PL2=65 W"
+"$REPO/bin/power-cap.sh" restore >/dev/null; eq "restore rc" $? 0
+eq "restore PL1" "$(cat "$RAPL/constraint_0_power_limit_uw")" 100000000
+eq "restore PL2" "$(cat "$RAPL/constraint_1_power_limit_uw")" 125000000
+"$REPO/bin/power-cap.sh" bogus 2>/dev/null; eq "bad argument rc" $? 2
+rm -rf "$RAPL"; "$REPO/bin/power-cap.sh" apply 2>/dev/null; eq "no RAPL zone rc" $? 1
+
+echo "== fan-full.sh"
+setup full
+out=$("$REPO/bin/fan-full.sh" apply); eq "apply rc" $? 0
+eq "apply fan1 manual" "$(cat "$F/fan1_manual")" 1
+eq "apply fan1 at max" "$(cat "$F/fan1_output")" 4400
+eq "apply fan2 at max" "$(cat "$F/fan2_output")" 5000
+"$REPO/bin/fan-full.sh" restore >/dev/null; eq "restore rc" $? 0
+eq "restore fan1" "$(cat "$F/fan1_manual")" 0
+eq "restore fan2" "$(cat "$F/fan2_manual")" 0
+setup full-rpm FAN_RPM=3000
+"$REPO/bin/fan-full.sh" apply >/dev/null; eq "FAN_RPM=3000" "$(cat "$F/fan1_output")" 3000
+min_untouched fan-full
+setup full-clamp FAN_RPM=9000
+out=$("$REPO/bin/fan-full.sh" apply); eq "FAN_RPM above max: fan1 clamped" "$(cat "$F/fan1_output")" 4400
+eq "FAN_RPM above max: fan2 clamped" "$(cat "$F/fan2_output")" 5000
+has "clamp logged" "$out" "above fan maximum"
+setup full-clamp-low FAN_RPM=500
+"$REPO/bin/fan-full.sh" apply >/dev/null; eq "FAN_RPM below min: fan1 clamped" "$(cat "$F/fan1_output")" 1700
+setup full-bad FAN_RPM=fast
+"$REPO/bin/fan-full.sh" apply 2>/dev/null; eq "FAN_RPM not a number rc" $? 1
+eq "FAN_RPM not a number: no manual mode" "$(cat "$F/fan1_manual")" 0
+setup full-nodrv; rm -rf "$F"
+"$REPO/bin/fan-full.sh" apply 2>/dev/null; eq "apply without driver rc" $? 1
+"$REPO/bin/fan-full.sh" restore >/dev/null; eq "restore without driver rc" $? 0
+"$REPO/bin/fan-full.sh" 2>/dev/null; eq "missing argument rc" $? 2
+setup full-platform; mkdir -p "$R/sys/devices/platform"; mv "$F" "$R/sys/devices/platform/applesmc.768"
+"$REPO/bin/fan-full.sh" apply >/dev/null
+eq "t2linux applesmc path" "$(cat "$R/sys/devices/platform/applesmc.768/fan1_manual")" 1
+
+echo "== fan-curve.sh step()"
+setup curve
+(
+  T2TK_SOURCE_ONLY=1 . "$REPO/bin/fan-curve.sh"
+  init
+  f1() { cat "$F/fan1_output"; }
+  step 40000 >/dev/null; eq "below low: fan1 min" "$(f1)" 1700
+  eq "below low: fan2 min" "$(cat "$F/fan2_output")" 1000
+  eq "manual mode set" "$(cat "$F/fan1_manual")" 1
+  step 60000 >/dev/null; eq "midpoint: fan1" "$(f1)" 3050
+  eq "midpoint: fan2" "$(cat "$F/fan2_output")" 3000
+  step 75000 >/dev/null; eq "above high: rises at once" "$(f1)" 4400
+  step 60000 >/dev/null; eq "falls one step" "$(f1)" 4300
+  for _ in $(seq 20); do step 60000 >/dev/null; done
+  # 60 C plus 3 C hysteresis: 1700 + 2700 * 0.65
+  eq "fall stops at hysteresis point" "$(f1)" 3455
+  step 61000 >/dev/null; eq "inside hysteresis band: holds" "$(f1)" 3455
+  step 65000 >/dev/null; eq "rise above current: at once" "$(f1)" 3725
+  # step runs in this shell, not $(...), so its state carries to the next call
+  step "" > "$R/out"; out=$(cat "$R/out"); eq "unreadable temperature: max" "$(f1)" 4400
+  has "failsafe logged" "$out" "failsafe"
+  step 40000 >/dev/null; step 40000 >/dev/null; eq "after failsafe: normal fall" "$(f1)" 4200
+  echo 0 > "$F/fan1_manual"; step 40000 >/dev/null
+  eq "manual mode reasserted" "$(cat "$F/fan1_manual")" 1
+  chmod 444 "$F/fan2_output"; step 40000 > "$R/out" 2>&1; out=$(cat "$R/out")
+  has "write failure: failsafe" "$out" "write to"
+  eq "write failure: fan1 max" "$(f1)" 4400
+  chmod 644 "$F/fan2_output"
+  min_untouched "fan-curve step"
+)
+setup curve-bad FAN_CURVE_LOW_C=70 FAN_CURVE_HIGH_C=50
+out=$("$REPO/bin/fan-curve.sh" 2>&1); eq "HIGH <= LOW rc" $? 1
+has "HIGH <= LOW message" "$out" "FAN_CURVE_HIGH_C must be above"
+for v in abc 0 0.0 -1 1.2.3; do
+  setup curve-int "FAN_CURVE_INTERVAL=$v"
+  "$REPO/bin/fan-curve.sh" >/dev/null 2>&1; eq "FAN_CURVE_INTERVAL=$v rejected" $? 1
+done
+setup curve-nodrv; rm -rf "$F"
+"$REPO/bin/fan-curve.sh" 2>/dev/null; eq "no driver rc" $? 1
+
+echo "== fan-curve.sh daemon"
+setup daemon FAN_CURVE_INTERVAL=0.1
+"$REPO/bin/fan-curve.sh" > "$R/out" 2>&1 & pid=$!
+wait_for "$F/fan1_manual" 1; eq "daemon takes manual control" "$(cat "$F/fan1_manual")" 1
+wait_for "$F/fan1_output" 2375; eq "daemon follows the curve at 55 C" "$(cat "$F/fan1_output")" 2375
+rm "$R/sys/class/hwmon/hwmon3/temp2_input"
+wait_for "$F/fan1_output" 4400; eq "daemon failsafe on lost sensor" "$(cat "$F/fan1_output")" 4400
+kill -TERM "$pid"; wait "$pid"; eq "SIGTERM rc" $? 0
+eq "SIGTERM: fan1 to firmware" "$(cat "$F/fan1_manual")" 0
+eq "SIGTERM: fan2 to firmware" "$(cat "$F/fan2_manual")" 0
+has "SIGTERM logged" "$(cat "$R/out")" "returned to firmware control"
+min_untouched "fan-curve daemon"
+setup daemon-frac FAN_CURVE_INTERVAL=.05
+"$REPO/bin/fan-curve.sh" >/dev/null 2>&1 & pid=$!
+wait_for "$F/fan1_output" 2375; eq "FAN_CURVE_INTERVAL=.05 accepted" "$(cat "$F/fan1_output")" 2375
+kill -TERM "$pid"; wait "$pid"
+
+echo "== thermal-monitor.sh"
+setup monitor LOG_INTERVAL=1 "LOG=$TMP/monitor/t2.log"
+"$REPO/bin/thermal-monitor.sh" & pid=$!
+for _ in $(seq 40); do [ -s "$R/t2.log" ] && break; sleep 0.1; done
+kill "$pid"; wait "$pid" 2>/dev/null
+line=$(head -1 "$R/t2.log" 2>/dev/null)
+has "PL1 field" "$line" "PL1=100W"
+has "power field" "$line" "avgW=0"
+has "package throttle" "$line" "pkg=7 pkg_ms=1234"
+has "one counter per core" "$line" "cores=[10 11 ]"
+has "package temperature, not Core 0" "$line" "temp=+55.0"
+has "fan speed" "$line" "fan=1800"
+
+echo "== install.sh --dry-run"
+setup install
+mkdir -p "$R/bin" "$R/units"
+cat > "$R/bin/systemctl" <<'EOF'
+#!/bin/sh
+[ "$1 $2" = "list-unit-files --no-legend" ] && [ "$3" = thermald.service ] && echo "thermald.service enabled enabled"
+exit 0
+EOF
+chmod 755 "$R/bin/systemctl"
+inst() { PATH=$R/bin:$PATH T2TK_UNITDIR=$R/units T2TK_CONF=$R/etc-conf "$REPO/install.sh" --dry-run "$@" 2>&1; }
+out=$(inst); eq "default rc" $? 0
+has "default: power cap" "$out" "systemd/t2-power-cap.service"
+has "default: full fan" "$out" "systemd/t2-fan-full.service"
+has "default: monitor" "$out" "systemd/t2-thermal-monitor.service"
+has "default: masks thermald" "$out" "+ systemctl mask thermald.service"
+has "default: installs settings" "$out" "/etc-conf"
+has "default: prefix" "$out" "s|@LIBDIR@|/usr/local/lib/t2-thermal-kit|g"
+touch "$R/units/t2-fan-full.service"
+out=$(inst --fan-mode=curve)
+has "curve: curve unit" "$out" "systemd/t2-fan-curve.service"
+has "curve: stops full-speed unit" "$out" "+ systemctl disable --now t2-fan-full.service"
+first=$(grep -n -e "disable --now t2-fan-full" -e "t2-fan-curve.service >" <<<"$out" | head -1)
+has "curve: old fan unit stops first" "$first" "disable --now t2-fan-full"
+out=$(inst --no-fan)
+hasnt "no-fan: no curve unit" "$out" "t2-fan-curve.service >"
+hasnt "no-fan: no full unit" "$out" "t2-fan-full.service >"
+out=$(inst --fan-mode=none --prefix=/opt/t2tk)
+has "prefix option" "$out" "s|@LIBDIR@|/opt/t2tk|g"
+touch "$R/units/t2-power-cap.service"; ln -s /dev/null "$R/units/thermald.service"
+out=$(inst --no-cap)
+has "no-cap: removes power cap" "$out" "+ systemctl disable --now t2-power-cap.service"
+has "no-cap: restores thermald" "$out" "+ systemctl unmask thermald.service"
+hasnt "no-cap: no mask" "$out" "systemctl mask thermald"
+out=$(inst --uninstall)
+has "uninstall: removes units" "$out" "rm -f $R/units/t2-power-cap.service"
+has "uninstall: restores thermald" "$out" "+ systemctl enable --now thermald.service"
+hasnt "uninstall: no script dir, no rm -rf" "$out" "rm -rf"
+has "uninstall: keeps settings" "$out" "were kept"
+for p in / // /usr /opt/ /opt/../tmp; do
+  inst --uninstall "--prefix=$p" >/dev/null; eq "uninstall --prefix=$p refused" $? 2
+done
+mkdir -p "$R/lib-old/bin"; touch "$R/lib-old/.t2-thermal-kit"
+printf '[Service]\nExecStart=%s/bin/thermal-monitor.sh\n' "$R/lib-old" > "$R/units/t2-thermal-monitor.service"
+out=$(inst --uninstall)
+has "uninstall: libdir from installed unit" "$out" "+ rm -rf $R/lib-old"
+out=$(inst --uninstall --prefix=/opt/elsewhere)
+has "uninstall: installed unit wins over --prefix" "$out" "+ rm -rf $R/lib-old"
+out=$(inst --fan-mode=none)
+has "rerun: keeps installed libdir" "$out" "s|@LIBDIR@|$R/lib-old|g"
+rm "$R/lib-old/.t2-thermal-kit"
+out=$(inst --uninstall)
+has "uninstall: no marker, no rm" "$out" "Not removing $R/lib-old"
+hasnt "uninstall: no marker, no rm -rf" "$out" "rm -rf"
+rm "$R/units/t2-thermal-monitor.service"
+mkdir -p "$R/full"; touch "$R/full/other"
+out=$(inst "--prefix=$R/full"); eq "install into a foreign non-empty dir rc" $? 2
+has "install into a foreign dir: message" "$out" "has no .t2-thermal-kit"
+out=$(inst); has "install writes the marker" "$out" "+ touch /usr/local/lib/t2-thermal-kit/.t2-thermal-kit"
+has "power cap reloads, not restarts" "$out" "+ systemctl reload-or-restart t2-power-cap.service"
+inst --fan-mode=bogus >/dev/null; eq "bad fan mode rc" $? 2
+inst --prefix=relative >/dev/null; eq "relative prefix rc" $? 2
+
+echo "== systemd units"
+if command -v systemd-analyze >/dev/null; then
+  mkdir -p "$TMP/units"
+  for u in "$REPO"/systemd/*.service; do sed "s|@LIBDIR@|$REPO|g" "$u" > "$TMP/units/${u##*/}"; done
+  out=$(systemd-analyze verify "$TMP"/units/*.service 2>&1 | grep -v -e thermald -e "^$")
+  eq "systemd-analyze verify" "$out" ""
+else
+  echo "[SKIP] systemd-analyze not installed"
+fi
+
+PASS=$(grep -c PASS "$RESULTS"); FAIL=$(grep -c FAIL "$RESULTS")
+echo
+echo "$PASS passed, $FAIL failed"
+[ "$FAIL" = 0 ]

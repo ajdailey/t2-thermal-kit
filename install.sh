@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# Install, reconfigure or remove the t2-thermal-kit services. Run as root from
+# a checkout; a rerun with other options converges on the new selection.
+#
+#   ./install.sh                      power cap, fixed full fan speed, monitor
+#   ./install.sh --fan-mode=curve     fan speed from CPU temperature instead
+#   ./install.sh --fan-mode=none      no fan control (--no-fan is the same)
+#   ./install.sh --no-cap             no power cap; thermald is left alone
+#   ./install.sh --uninstall          remove everything, restore firmware fan
+#                                     control, power limits and thermald
+#   --prefix=DIR                      scripts go to DIR (default: the installed
+#                                     location, else /usr/local/lib/t2-thermal-kit)
+#   --dry-run                         print the commands, change nothing
+set -euo pipefail
+SRC=$(dirname "$(readlink -f "$0")")
+LIBDIR=''
+UNITDIR=${T2TK_UNITDIR:-/etc/systemd/system}
+CONF=${T2TK_CONF:-/etc/default/t2-thermal-kit}
+
+FANMODE=full CAP=1 UNINSTALL=0 DRY=0
+for a in "$@"; do
+  case $a in
+    --fan-mode=full|--fan-mode=curve|--fan-mode=none) FANMODE=${a#--fan-mode=} ;;
+    --no-fan) FANMODE=none ;;
+    --no-cap) CAP=0 ;;
+    --uninstall) UNINSTALL=1 ;;
+    --prefix=/*)
+      LIBDIR=${a#--prefix=}; LIBDIR=${LIBDIR%"${LIBDIR##*[!/]}"}
+      [ -n "$LIBDIR" ] || { echo "--prefix must be at least two levels deep: '/'" >&2; exit 2; } ;;
+    --dry-run) DRY=1 ;;
+    -h|--help) sed -n '2,13p' "$0" | cut -c3-; exit 0 ;;
+    *) echo "unknown option: $a (see --help)" >&2; exit 2 ;;
+  esac
+done
+[ "$DRY" = 1 ] || [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
+
+run() { echo "+ $*"; [ "$DRY" = 1 ] || "$@"; }
+die() { echo "$1" >&2; exit "${2:-1}"; }
+installed() { [ -e "$UNITDIR/$1.service" ]; }
+thermald_masked() { [ "$(readlink "$UNITDIR/thermald.service" 2>/dev/null)" = /dev/null ]; }
+unit_exists() { [ -n "$(systemctl list-unit-files --no-legend "$1.service" 2>/dev/null)" ]; }
+
+# Stopping a unit runs its ExecStop, which restores what the unit changed.
+remove_unit() {
+  installed "$1" || return 0
+  run systemctl disable --now "$1.service"
+  run rm -f "$UNITDIR/$1.service"
+}
+
+restore_thermald() {
+  thermald_masked || return 0
+  run systemctl unmask thermald.service
+  run systemctl enable --now thermald.service
+}
+
+render_unit() {
+  echo "+ sed s|@LIBDIR@|$LIBDIR|g systemd/$1.service > $UNITDIR/$1.service"
+  [ "$DRY" = 1 ] && return
+  sed "s|@LIBDIR@|$LIBDIR|g" "$SRC/systemd/$1.service" > "$UNITDIR/$1.service"
+  chmod 644 "$UNITDIR/$1.service"
+}
+
+ALL=(t2-power-cap t2-fan-full t2-fan-curve t2-thermal-monitor)
+# Written to LIBDIR at install. Uninstall deletes only a directory holding it.
+MARKER=.t2-thermal-kit
+
+# Script directory named by the installed units' ExecStart, if any.
+installed_libdir() {
+  local u
+  for u in "${ALL[@]}"; do
+    if installed "$u"; then sed -n 's|^ExecStart=-\{0,1\}\(/.*\)/bin/[a-z-]*\.sh.*|\1|p' "$UNITDIR/$u.service"; fi
+  done | head -n 1
+}
+
+old=$(installed_libdir)
+if [ -z "$LIBDIR" ]; then
+  LIBDIR=${old:-/usr/local/lib/t2-thermal-kit}
+elif [ "$UNINSTALL" = 1 ] && [ -n "$old" ] && [ "$old" != "$LIBDIR" ]; then
+  echo "Installed units use $old; removing that instead of $LIBDIR"; LIBDIR=$old
+fi
+# At least two levels deep and no "..": rules out /, /usr, /opt and similar.
+case $LIBDIR in
+  /*/*) case /$LIBDIR/ in */../*|*/./*) die "--prefix must be a plain absolute path: $LIBDIR" 2 ;; esac ;;
+  *) die "--prefix must be at least two levels deep: '${LIBDIR:-/}'" 2 ;;
+esac
+
+if [ "$UNINSTALL" = 1 ]; then
+  for u in "${ALL[@]}"; do remove_unit "$u"; done
+  run systemctl daemon-reload
+  restore_thermald
+  if [ -e "$LIBDIR/$MARKER" ]; then
+    run rm -rf "$LIBDIR"
+  elif [ -e "$LIBDIR" ]; then
+    echo "Not removing $LIBDIR: no $MARKER file in it" >&2
+  fi
+  echo "Removed. $CONF and the log were kept."
+  exit 0
+fi
+
+want=(t2-thermal-monitor)
+[ "$CAP" = 1 ] && want=(t2-power-cap "${want[@]}")
+[ "$FANMODE" != none ] && want=("t2-fan-$FANMODE" "${want[@]}")
+
+# Units dropped from the selection go first, so the old fan unit hands the
+# fans back before the new one starts.
+cap_removed=0
+for u in "${ALL[@]}"; do
+  case " ${want[*]} " in *" $u "*) continue ;; esac
+  installed "$u" && [ "$u" = t2-power-cap ] && cap_removed=1
+  remove_unit "$u"
+done
+
+if [ -e "$CONF" ]; then
+  echo "Keeping existing $CONF"
+else
+  run install -m 644 "$SRC/t2-thermal-kit.conf" "$CONF"
+fi
+if [ -n "$(ls -A "$LIBDIR" 2>/dev/null)" ] && [ ! -e "$LIBDIR/$MARKER" ]; then
+  die "$LIBDIR is not empty and has no $MARKER file; choose another --prefix" 2
+fi
+[ -n "$old" ] && [ "$old" != "$LIBDIR" ] && echo "Units moving from $old to $LIBDIR; remove $old by hand"
+run install -d -m 755 "$LIBDIR/bin" "$LIBDIR/lib"
+run touch "$LIBDIR/$MARKER"
+run install -m 755 "$SRC"/bin/*.sh "$LIBDIR/bin/"
+run install -m 644 "$SRC/lib/common.sh" "$LIBDIR/lib/"
+for u in "${want[@]}"; do render_unit "$u"; done
+run systemctl daemon-reload
+
+[ "$cap_removed" = 1 ] && restore_thermald
+if [ "$CAP" = 1 ] && unit_exists thermald; then
+  run systemctl disable --now thermald.service
+  run systemctl mask thermald.service
+fi
+# A rerun picks up new scripts and settings. The fixed-setting units reload
+# (ExecReload reapplies) so the firmware values never return in between.
+for u in "${want[@]}"; do
+  run systemctl enable "$u.service"
+  run systemctl reload-or-restart "$u.service"
+done
+
+if [ "$DRY" = 0 ]; then
+  echo
+  systemctl --no-pager --lines=3 status "${want[@]/%/.service}" | grep -E "●|Active:|limits|manual|fan" || true
+fi
