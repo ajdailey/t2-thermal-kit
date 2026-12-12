@@ -124,10 +124,12 @@ setup curve
   step 40000 >/dev/null; step 40000 >/dev/null; eq "after failsafe: normal fall" "$(f1)" 4200
   echo 0 > "$F/fan1_manual"; step 40000 >/dev/null
   eq "manual mode reasserted" "$(cat "$F/fan1_manual")" 1
-  chmod 444 "$F/fan2_output"; step 40000 > "$R/out" 2>&1; out=$(cat "$R/out")
+  # a directory fails the write even for root, which ignores mode 444
+  mv "$F/fan2_output" "$R/fan2_output"; mkdir "$F/fan2_output"
+  step 40000 > "$R/out" 2>&1; out=$(cat "$R/out")
   has "write failure: failsafe" "$out" "write to"
   eq "write failure: fan1 max" "$(f1)" 4400
-  chmod 644 "$F/fan2_output"
+  rmdir "$F/fan2_output"; mv "$R/fan2_output" "$F/fan2_output"
   min_untouched "fan-curve step"
 )
 setup curve-bad FAN_CURVE_LOW_C=70 FAN_CURVE_HIGH_C=50
