@@ -23,17 +23,23 @@ Run on the Mac mini 2018 (`Macmini8,1`, i7-8700B, one fan, 1700-4400 RPM)
 under Proxmox VE, kernel 7.0, with
 [applesmc-t2-dkms v0.1.0](https://github.com/ajdailey/applesmc-t2-dkms/releases/tag/v0.1.0):
 
-- A real install with `--fan-mode=full`: the fan in manual mode at 4400 RPM
-  (read back about 4397), PL1/PL2 at 65 W, a `thermald` masked beforehand left
-  masked.
-- Fan, fan limit, package temperature and RAPL discovery.
-- The curve values computed from the real fan limits.
+- Install, upgrade over an earlier install, uninstall and reinstall:
+  PL1/PL2 at 65 W and back to 100/125 W on uninstall; a `thermald` masked
+  beforehand left masked; the modprobe file written and removed.
+- `t2-fan-full`: fan in manual mode at 4400 RPM (read back about 4397).
+- `t2-fan-curve` under `stress-ng` load: 4400 RPM at up to 92 C; after the load,
+  100 RPM down every 2 s; back to 4400 at once on a rise. Under spiky virtual
+  machine load the speed swings between about 3300 and 4400 RPM several times
+  a minute.
+- `kill -9` of `t2-fan-curve`: `ExecStopPost` returned the fan to firmware
+  control within 0.5 s, and systemd restarted the daemon after 5 s. In that
+  window the firmware let the fan fall to about 2100 RPM at 80-88 C.
+- Switching `--fan-mode` between `full` and `curve`.
 - `systemd-analyze verify` on the rendered units.
 
-`t2-fan-curve` and the Linux 7.3 `macsmc_hwmon` backend are not yet run on
-hardware; their behavior is tested against a fake sysfs tree
-(`tests/run.sh`). Other Intel T2 models are untested. The scripts read fan
-count and limits from sysfs and hard-code no model.
+The Linux 7.3 `macsmc_hwmon` backend is not yet run on hardware; it is tested
+against a fake sysfs tree (`tests/run.sh`). Other Intel T2 models are untested.
+The scripts read fan count and limits from sysfs and hard-code no model.
 
 ## Fan driver
 
