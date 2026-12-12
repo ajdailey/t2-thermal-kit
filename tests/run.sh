@@ -198,15 +198,19 @@ hasnt "no-fan: no curve unit" "$out" "t2-fan-curve.service >"
 hasnt "no-fan: no full unit" "$out" "t2-fan-full.service >"
 out=$(inst --fan-mode=none --prefix=/opt/t2tk)
 has "prefix option" "$out" "s|@LIBDIR@|/opt/t2tk|g"
-touch "$R/units/t2-power-cap.service"; ln -s /dev/null "$R/units/thermald.service"
+# thermald masked by the installer: the marker records it.
+mkdir -p "$R/kit"; echo thermald-masked > "$R/kit/.t2-thermal-kit"
+printf '[Service]\nExecStart=%s/bin/power-cap.sh apply\n' "$R/kit" > "$R/units/t2-power-cap.service"
+ln -s /dev/null "$R/units/thermald.service"
 out=$(inst --no-cap)
 has "no-cap: removes power cap" "$out" "+ systemctl disable --now t2-power-cap.service"
 has "no-cap: restores thermald" "$out" "+ systemctl unmask thermald.service"
 hasnt "no-cap: no mask" "$out" "systemctl mask thermald"
 out=$(inst --uninstall)
 has "uninstall: removes units" "$out" "rm -f $R/units/t2-power-cap.service"
+has "uninstall: removes kit dir" "$out" "+ rm -rf $R/kit"
 has "uninstall: restores thermald" "$out" "+ systemctl enable --now thermald.service"
-hasnt "uninstall: no script dir, no rm -rf" "$out" "rm -rf"
+rm -rf "$R/kit" "$R/units"/*
 has "uninstall: keeps settings" "$out" "were kept"
 for p in / // /usr /opt/ /opt/../tmp; do
   inst --uninstall "--prefix=$p" >/dev/null; eq "uninstall --prefix=$p refused" $? 2
@@ -229,6 +233,25 @@ out=$(inst "--prefix=$R/full"); eq "install into a foreign non-empty dir rc" $? 
 has "install into a foreign dir: message" "$out" "has no .t2-thermal-kit"
 out=$(inst); has "install writes the marker" "$out" "+ touch /usr/local/lib/t2-thermal-kit/.t2-thermal-kit"
 has "power cap reloads, not restarts" "$out" "+ systemctl reload-or-restart t2-power-cap.service"
+# thermald masked by an admin before install: the kit leaves it masked.
+rm -rf "$R/units"/* "$R/kit"; ln -s /dev/null "$R/units/thermald.service"
+out=$(inst --uninstall)
+has "not installed: uninstall is a no-op" "$out" "t2-thermal-kit is not installed"
+hasnt "not installed: thermald untouched" "$out" "thermald"
+hasnt "not installed: no daemon-reload" "$out" "daemon-reload"
+out=$(inst "--prefix=$R/kit")
+has "pre-masked thermald: reported" "$out" "thermald was already masked"
+hasnt "pre-masked thermald: not masked again" "$out" "systemctl mask"
+hasnt "pre-masked thermald: not recorded" "$out" "thermald-masked"
+mkdir -p "$R/kit"; touch "$R/kit/.t2-thermal-kit"
+printf '[Service]\nExecStart=%s/bin/power-cap.sh apply\n' "$R/kit" > "$R/units/t2-power-cap.service"
+out=$(inst --uninstall)
+hasnt "pre-masked thermald: uninstall leaves it masked" "$out" "unmask"
+out=$(inst --no-cap)
+hasnt "pre-masked thermald: --no-cap leaves it masked" "$out" "unmask"
+rm -rf "$R/units"/* "$R/kit"
+out=$(inst "--prefix=$R/kit")
+has "install masks thermald and records it" "$out" "+ echo thermald-masked >> $R/kit/.t2-thermal-kit"
 inst --fan-mode=bogus >/dev/null; eq "bad fan mode rc" $? 2
 inst --prefix=relative >/dev/null; eq "relative prefix rc" $? 2
 

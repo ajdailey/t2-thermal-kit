@@ -5,9 +5,10 @@
 #   ./install.sh                      power cap, fixed full fan speed, monitor
 #   ./install.sh --fan-mode=curve     fan speed from CPU temperature instead
 #   ./install.sh --fan-mode=none      no fan control (--no-fan is the same)
-#   ./install.sh --no-cap             no power cap; thermald is left alone
+#   ./install.sh --no-cap             no power cap
 #   ./install.sh --uninstall          remove everything, restore firmware fan
-#                                     control, power limits and thermald
+#                                     control and power limits, unmask thermald
+#                                     if the installer masked it
 #   --prefix=DIR                      scripts go to DIR (default: the installed
 #                                     location, else /usr/local/lib/t2-thermal-kit)
 #   --dry-run                         print the commands, change nothing
@@ -28,7 +29,7 @@ for a in "$@"; do
       LIBDIR=${a#--prefix=}; LIBDIR=${LIBDIR%"${LIBDIR##*[!/]}"}
       [ -n "$LIBDIR" ] || { echo "--prefix must be at least two levels deep: '/'" >&2; exit 2; } ;;
     --dry-run) DRY=1 ;;
-    -h|--help) sed -n '2,13p' "$0" | cut -c3-; exit 0 ;;
+    -h|--help) sed -n '2,14p' "$0" | cut -c3-; exit 0 ;;
     *) echo "unknown option: $a (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -47,10 +48,19 @@ remove_unit() {
   run rm -f "$UNITDIR/$1.service"
 }
 
+# The marker file also records state; "thermald-masked" means the installer
+# masked thermald, so only then do uninstall and --no-cap unmask it.
+mark_has() { grep -qx "$1" "$LIBDIR/$MARKER" 2>/dev/null; }
+mark_add() { echo "+ echo $1 >> $LIBDIR/$MARKER"; [ "$DRY" = 1 ] || echo "$1" >> "$LIBDIR/$MARKER"; }
+mark_del() { run sed -i "/^$1\$/d" "$LIBDIR/$MARKER"; }
+
 restore_thermald() {
-  thermald_masked || return 0
-  run systemctl unmask thermald.service
-  run systemctl enable --now thermald.service
+  mark_has thermald-masked || return 0
+  if thermald_masked; then
+    run systemctl unmask thermald.service
+    run systemctl enable --now thermald.service
+  fi
+  mark_del thermald-masked
 }
 
 render_unit() {
@@ -85,6 +95,10 @@ case $LIBDIR in
 esac
 
 if [ "$UNINSTALL" = 1 ]; then
+  n=0; for u in "${ALL[@]}"; do installed "$u" && n=$((n + 1)); done
+  if [ "$n" = 0 ] && [ ! -e "$LIBDIR/$MARKER" ]; then
+    echo "t2-thermal-kit is not installed"; exit 0
+  fi
   for u in "${ALL[@]}"; do remove_unit "$u"; done
   run systemctl daemon-reload
   restore_thermald
@@ -127,9 +141,12 @@ for u in "${want[@]}"; do render_unit "$u"; done
 run systemctl daemon-reload
 
 [ "$cap_removed" = 1 ] && restore_thermald
-if [ "$CAP" = 1 ] && unit_exists thermald; then
+if [ "$CAP" = 1 ] && thermald_masked && ! mark_has thermald-masked; then
+  echo "thermald was already masked; uninstall leaves it masked"
+elif [ "$CAP" = 1 ] && ! thermald_masked && unit_exists thermald; then
   run systemctl disable --now thermald.service
   run systemctl mask thermald.service
+  mark_add thermald-masked
 fi
 # A rerun picks up new scripts and settings. The fixed-setting units reload
 # (ExecReload reapplies) so the firmware values never return in between.

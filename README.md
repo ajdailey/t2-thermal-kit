@@ -14,15 +14,23 @@ one settings file.
 
 `thermald --adaptive` rewrites the RAPL limits, so `t2-power-cap` declares
 `Conflicts=thermald.service` and the installer masks `thermald` while the cap is
-installed.
+installed. The installer records the mask in its marker file and unmasks only
+a `thermald` it masked itself: one already masked stays masked.
 
 ## Hardware
 
-Tested on the Mac mini 2018 (`Macmini8,1`, i7-8700B, one fan, 1700-4400 RPM)
-under Proxmox VE: `power-cap.sh` and `fan-full.sh`. `fan-curve.sh` and the
-installer are tested against a fake sysfs tree only (`tests/run.sh`). Other
-Intel T2 models are untested. The scripts read fan count and limits from sysfs
-and hard-code no model.
+Verified read-only on the Mac mini 2018 (`Macmini8,1`, i7-8700B, one fan,
+1700-4400 RPM) under Proxmox VE with applesmc-t2-dkms 0.1.0:
+
+- Fan, fan limit, package temperature and RAPL discovery.
+- The curve values computed from the real fan limits.
+- `systemd-analyze verify` on the rendered units.
+- `install.sh --dry-run`.
+
+Live fan control and a real install are not yet run on hardware; their
+behavior is tested against a fake sysfs tree (`tests/run.sh`). Other Intel T2
+models are untested. The scripts read fan count and limits from sysfs and
+hard-code no model.
 
 ## Fan driver
 
@@ -54,7 +62,7 @@ As root, from a checkout:
 ./install.sh                      # power cap, full fan speed, monitor
 ./install.sh --fan-mode=curve     # fan curve instead of full speed
 ./install.sh --fan-mode=none      # no fan control (alias --no-fan)
-./install.sh --no-cap             # no power cap; thermald untouched
+./install.sh --no-cap             # no power cap
 ```
 
 The installer:
@@ -116,9 +124,9 @@ The CPU throttles itself at its own thermal limit whatever the fan does.
 ./install.sh --uninstall
 ```
 
-Stops and removes every unit, which restores firmware fan control and the
-`*_RESTORE_W` power limits, and unmasks and starts `thermald` if the kit masked
-it. The script directory comes from the installed units and is deleted only if
+With nothing installed, it changes nothing. Otherwise it stops and removes every
+unit, which restores firmware fan control and the `*_RESTORE_W` power limits,
+and unmasks and starts `thermald` if the installer masked it. The script directory comes from the installed units and is deleted only if
 it holds the `.t2-thermal-kit` marker. The settings file and the log stay.
 
 To stop one service: `systemctl disable --now t2-fan-curve` (or another unit).
