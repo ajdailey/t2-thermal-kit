@@ -161,6 +161,9 @@ setup curve-hold FAN_CURVE_HOLD_S=30
   T2TK_NOW=179 step 60000 >/dev/null; eq "hold: no fall 29 s into the new drop" "$(f1)" 4400
   T2TK_NOW=180 step 60000 >/dev/null; eq "hold: falls once the drop has lasted" "$(f1)" 4300
   T2TK_NOW=182 step 60000 >/dev/null; eq "hold: keeps falling each interval" "$(f1)" 4200
+  T2TK_NOW=184 step "" >/dev/null; eq "hold: failsafe to max mid-fall" "$(f1)" 4400
+  T2TK_NOW=186 step 60000 >/dev/null; eq "hold: no fall right after failsafe" "$(f1)" 4400
+  T2TK_NOW=216 step 60000 >/dev/null; eq "hold: falls after failsafe once held" "$(f1)" 4300
 )
 setup curve-hold-bad FAN_CURVE_HOLD_S=-1
 "$REPO/bin/fan-curve.sh" >/dev/null 2>&1; eq "FAN_CURVE_HOLD_S=-1 rejected" $? 1

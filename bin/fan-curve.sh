@@ -10,7 +10,7 @@
 #   interval.
 # - Failsafe: an unreadable temperature or a failed sysfs write sets every fan
 #   to its maximum until a reading and the writes succeed again; speed then
-#   falls at the normal rate.
+#   falls as after any drop, FAN_CURVE_HOLD_S first.
 # - On exit (SIGTERM, SIGINT or an error) every fan returns to firmware control.
 # - macsmc_hwmon: when fanN_target reads back other than the target last set,
 #   the SMC has left manual mode; the fan gets 0, then the target again.
@@ -69,7 +69,7 @@ failsafe() {
   local n
   [ "$FAILSAFE" = 1 ] || log "failsafe: $1; all fans to maximum"
   FAILSAFE=1
-  for n in "${FANS[@]}"; do unset "CUR[$n]"; set_fan "$n" "${FMAX[$n]}"; done
+  for n in "${FANS[@]}"; do unset "CUR[$n]" "FALL_SINCE[$n]"; set_fan "$n" "${FMAX[$n]}"; done
 }
 
 # One control cycle. $1 is the package temperature in millidegrees C, or empty

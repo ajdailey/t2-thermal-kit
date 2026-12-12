@@ -147,7 +147,8 @@ edit, for example `systemctl restart t2-fan-curve`.
   interval. The hold keeps short load spikes from swinging the fan between the
   curve and maximum; 0 disables it.
 - An unreadable temperature or a failed sysfs write sets every fan to maximum
-  until both work again.
+  until both work again; the fall from maximum then waits `FAN_CURVE_HOLD_S`
+  like any other.
 - On stop, including a crash of the daemon, the fans return to firmware
   control (`ExecStopPost`). systemd restarts the daemon after 5 s, except on
   exit status 3: no fan driver, or `macsmc_hwmon` `fan_control` off.
