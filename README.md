@@ -8,8 +8,8 @@ one settings file.
 | Service | Function | Needs |
 |---|---|---|
 | `t2-power-cap` | Sets the CPU package power limits PL1 (sustained) and PL2 (short-term) through intel-rapl, and restores the firmware values on stop. Disables and masks `thermald`. | `intel_rapl` |
-| `t2-fan-full` | Every fan in manual mode at a fixed speed, `max` by default. Firmware control on stop. | applesmc driver with T2 support |
-| `t2-fan-curve` | Fan speed from the CPU package temperature, every 2 s. Firmware control on stop. | applesmc driver with T2 support |
+| `t2-fan-full` | Every fan in manual mode at a fixed speed, `max` by default. Firmware control on stop. | [fan driver](#fan-driver) |
+| `t2-fan-curve` | Fan speed from the CPU package temperature, every 2 s. Firmware control on stop. | [fan driver](#fan-driver) |
 | `t2-thermal-monitor` | Every 5 minutes, logs load, power limit, average package power, throttle counters, CPU package temperature and fan speed to `/var/log/t2-thermal-kit.log`. | `intel_rapl`, `coretemp` |
 
 `thermald --adaptive` rewrites the RAPL limits, so `t2-power-cap` declares
@@ -19,36 +19,52 @@ a `thermald` it masked itself: one already masked stays masked.
 
 ## Hardware
 
-Verified read-only on the Mac mini 2018 (`Macmini8,1`, i7-8700B, one fan,
-1700-4400 RPM) under Proxmox VE with
+Run on the Mac mini 2018 (`Macmini8,1`, i7-8700B, one fan, 1700-4400 RPM)
+under Proxmox VE, kernel 7.0, with
 [applesmc-t2-dkms v0.1.0](https://github.com/ajdailey/applesmc-t2-dkms/releases/tag/v0.1.0):
 
+- A real install with `--fan-mode=full`: the fan in manual mode at 4400 RPM
+  (read back about 4397), PL1/PL2 at 65 W, a `thermald` masked beforehand left
+  masked.
 - Fan, fan limit, package temperature and RAPL discovery.
 - The curve values computed from the real fan limits.
 - `systemd-analyze verify` on the rendered units.
-- `install.sh --dry-run`.
 
-Live fan control and a real install are not yet run on hardware; their
-behavior is tested against a fake sysfs tree (`tests/run.sh`). Other Intel T2
-models are untested. The scripts read fan count and limits from sysfs and
-hard-code no model.
+`t2-fan-curve` and the Linux 7.3 `macsmc_hwmon` backend are not yet run on
+hardware; their behavior is tested against a fake sysfs tree
+(`tests/run.sh`). Other Intel T2 models are untested. The scripts read fan
+count and limits from sysfs and hard-code no model.
 
 ## Fan driver
 
-The fan services need an applesmc driver with T2 support; the power cap and the
-monitor do not. Supported drivers:
+The fan services need one of these drivers; the power cap and the monitor do
+not.
 
-- [applesmc-t2-dkms](https://github.com/ajdailey/applesmc-t2-dkms), recommended:
-  the t2linux AppleSMC patches as a DKMS module for stock kernels before 7.3.
-  Fans appear under `/sys/bus/acpi/devices/APP0001:00/`, with the attributes
-  described in its
-  [stable fan interface](https://github.com/ajdailey/applesmc-t2-dkms/blob/v0.1.0/docs/INTERFACE.md#stable-fan-interface).
-- The `applesmc` driver of a t2linux kernel, with fans under
-  `/sys/devices/platform/applesmc.768/`.
+| Kernel | Driver | Fan directory | Written |
+|---|---|---|---|
+| Before 7.3 | [applesmc-t2-dkms](https://github.com/ajdailey/applesmc-t2-dkms) v0.1.0, recommended | `/sys/bus/acpi/devices/APP0001:00/` | `fanN_manual`, `fanN_output` |
+| Before 7.3 | `applesmc` of a t2linux kernel | `/sys/devices/platform/applesmc.768/` | `fanN_manual`, `fanN_output` |
+| 7.3 and later | `macsmc_hwmon`, packaged by applesmc-t2-dkms `main` | hwmon directory whose `name` is `macsmc_hwmon` | `fanN_target` |
 
-Set `FAN_DIR` for any other location. Both fan services write `fanN_manual`
-and `fanN_output`; read access alone is not enough. Neither writes `fanN_min`.
-The driver exposes it writable, but the Mac mini 2018 rejects the write with
+The driver interfaces are the
+[stable fan interface](https://github.com/ajdailey/applesmc-t2-dkms/blob/v0.1.0/docs/INTERFACE.md#stable-fan-interface)
+before 7.3 and the
+[Linux 7.3 section](https://github.com/ajdailey/applesmc-t2-dkms/blob/bdc4da3/docs/INTERFACE.md#linux-73-and-later)
+from 7.3. `macsmc_hwmon` support follows that section, which is read from the
+driver source; it is tested only against the fake sysfs tree:
+
+- A `fanN_target` write in [`fanN_min`, `fanN_max`] enters manual control and
+  0 returns the fan to firmware control.
+- Every write, 0 included, fails with `EOPNOTSUPP` unless the module parameter
+  `fan_control` reads `Y`; the installer enables it (see [Install](#install)).
+  With it off, `t2-fan-full` fails to start, `t2-fan-curve` exits with status 3
+  and systemd does not restart it, and the restore on stop exits 0.
+- When `fanN_target` reads back other than the target set, the SMC has left
+  manual mode; `t2-fan-curve` writes 0 and then the target again.
+
+Set `FAN_DIR` for any other location; the attributes in it select the backend.
+The fan services need write access. Neither writes `fanN_min`. The driver
+before 7.3 exposes it writable, but the Mac mini 2018 rejects the write with
 `EIO`, and its effect on other models is unverified.
 
 [T2FanRD](https://github.com/GnomedDev/T2FanRD) is an alternative fan daemon.
@@ -76,6 +92,13 @@ The installer:
 - Writes the units to `/etc/systemd/system`.
 - Creates `/etc/default/t2-thermal-kit` from `t2-thermal-kit.conf` if it does
   not exist.
+- For `--fan-mode=full` and `curve`, writes
+  `/etc/modprobe.d/t2-fan-control.conf` with
+  `options macsmc_hwmon fan_control=1`, which `macsmc_hwmon` needs to accept
+  fan writes. On Linux 7.3 and later the option sets kernel taint flag `U`, and
+  the installer prints a notice; on earlier kernels it has no effect. If the
+  module is loaded with `fan_control` off, the installer also sets it to `Y` at
+  runtime, so no reboot is needed.
 
 A rerun with other options converges on the new selection and keeps the
 installed script directory unless `--prefix` is given:
@@ -117,7 +140,8 @@ edit, for example `systemctl restart t2-fan-curve`.
 - An unreadable temperature or a failed sysfs write sets every fan to maximum
   until both work again.
 - On stop, including a crash of the daemon, the fans return to firmware
-  control (`ExecStopPost`). systemd restarts the daemon after 5 s.
+  control (`ExecStopPost`). systemd restarts the daemon after 5 s, except on
+  exit status 3: no fan driver, or `macsmc_hwmon` `fan_control` off.
 - A kernel panic or power loss runs no stop action, and the SMC keeps the last
   manual target. Unloading the driver also returns every fan to firmware
   control.
@@ -132,8 +156,12 @@ The CPU throttles itself at its own thermal limit whatever the fan does.
 
 With nothing installed, it changes nothing. Otherwise it stops and removes every
 unit, which restores firmware fan control and the `*_RESTORE_W` power limits,
-and unmasks and starts `thermald` if the installer masked it. The script directory comes from the installed units and is deleted only if
-it holds the `.t2-thermal-kit` marker. The settings file and the log stay.
+and unmasks and starts `thermald` if the installer masked it. It removes
+`/etc/modprobe.d/t2-fan-control.conf` if the installer wrote it; a
+`macsmc_hwmon` `fan_control` already set stays set until reboot or module
+reload. `--fan-mode=none` removes the file the same way. The script directory
+comes from the installed units and is deleted only if it holds the
+`.t2-thermal-kit` marker. The settings file and the log stay.
 
 To stop one service: `systemctl disable --now t2-fan-curve` (or another unit).
 Stopping a service restores what it changed.

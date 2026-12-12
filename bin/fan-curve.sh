@@ -11,6 +11,12 @@
 #   to its maximum until a reading and the writes succeed again; speed then
 #   falls at the normal rate.
 # - On exit (SIGTERM, SIGINT or an error) every fan returns to firmware control.
+# - macsmc_hwmon: when fanN_target reads back other than the target last set,
+#   the SMC has left manual mode; the fan gets 0, then the target again.
+#
+# Exit status: 0 on SIGTERM or SIGINT, 1 on bad settings, 3 when no fan driver
+# appears within FAN_WAIT_S or macsmc_hwmon fan_control is off. The unit does
+# not restart on 3.
 #
 # Sourced with T2TK_SOURCE_ONLY=1, it defines its functions and returns; the
 # tests drive step() that way.
@@ -18,8 +24,8 @@ set -uo pipefail
 # shellcheck source=SCRIPTDIR/../lib/common.sh
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/common.sh"
 
-declare -A FMIN FMAX CUR
-FANS=() D='' FAILSAFE=0
+declare -A FMIN FMAX CUR REASSERT
+FANS=() D='' BACKEND='' FAILSAFE=0
 
 log() { echo "fan-curve: $*"; }
 
@@ -32,14 +38,28 @@ curve() {
   fi
 }
 
-# Puts fan $1 in manual mode at $2 RPM. Writes only what differs from sysfs.
+# Puts fan $1 under manual control at $2 RPM. Writes only what differs from
+# sysfs.
 set_fan() {
   local n=$1 rpm=$2
-  if [ "$(cat "$D/${n}_manual" 2>/dev/null)" != 1 ]; then
-    echo 1 > "$D/${n}_manual" || return 1
-  fi
-  if [ "${CUR[$n]:-}" != "$rpm" ] || [ "$(cat "$D/${n}_output" 2>/dev/null)" != "$rpm" ]; then
-    echo "$rpm" > "$D/${n}_output" || return 1
+  if [ "$BACKEND" = macsmc ]; then
+    if [ "${CUR[$n]:-}" != "$rpm" ]; then
+      echo "$rpm" > "$D/${n}_target" || return 1
+    elif [ "$(cat "$D/${n}_target" 2>/dev/null)" != "$rpm" ]; then
+      # The driver writes the mode key only after a 0 clears its manual flag.
+      [ -n "${REASSERT[$n]:-}" ] || log "$n: target changed outside the kit; re-entering manual control"
+      REASSERT[$n]=1
+      { echo 0 > "$D/${n}_target" && echo "$rpm" > "$D/${n}_target"; } || return 1
+    else
+      unset "REASSERT[$n]"
+    fi
+  else
+    if [ "$(cat "$D/${n}_manual" 2>/dev/null)" != 1 ]; then
+      echo 1 > "$D/${n}_manual" || return 1
+    fi
+    if [ "${CUR[$n]:-}" != "$rpm" ] || [ "$(cat "$D/${n}_output" 2>/dev/null)" != "$rpm" ]; then
+      echo "$rpm" > "$D/${n}_output" || return 1
+    fi
   fi
   CUR[$n]=$rpm
 }
@@ -80,11 +100,12 @@ read_temp() {
 
 release() {
   local n
-  for n in "${FANS[@]}"; do echo 0 > "$D/${n}_manual" 2>/dev/null; done
+  for n in "${FANS[@]}"; do fan_release "$D" "$n" 2>/dev/null; done
   [ "${#FANS[@]}" -gt 0 ] && log "fans returned to firmware control"
 }
 
-# Finds the fans and reads their limits. Fails on a missing driver or bad settings.
+# Finds the fans and reads their limits. Returns 1 on bad settings, 3 on a
+# missing driver or macsmc_hwmon fan_control off.
 init() {
   local n v
   for v in FAN_CURVE_LOW_C FAN_CURVE_HIGH_C FAN_CURVE_HYST_C FAN_CURVE_STEP_DOWN_RPM; do
@@ -96,7 +117,9 @@ init() {
   if ! [[ $FAN_CURVE_INTERVAL =~ ^[0-9]*\.?[0-9]+$ ]] || [[ $FAN_CURVE_INTERVAL =~ ^0*\.?0*$ ]]; then
     echo "FAN_CURVE_INTERVAL must be a number of seconds above 0, got '$FAN_CURVE_INTERVAL'" >&2; return 1
   fi
-  D=$(wait_fan_dir) || return 1
+  D=$(wait_fan_dir) || return 3
+  fan_writable "$D" || return 3
+  BACKEND=$(fan_backend "$D")
   mapfile -t FANS < <(fan_names "$D")
   for n in "${FANS[@]}"; do
     FMIN[$n]=$(cat "$D/${n}_min") && FMAX[$n]=$(cat "$D/${n}_max") || return 1
@@ -110,7 +133,7 @@ init() {
 
 trap release EXIT
 trap 'exit 0' TERM INT
-init || exit 1
+init || exit
 log "${#FANS[@]} fan(s) in $D; curve ${FAN_CURVE_LOW_C}-${FAN_CURVE_HIGH_C} C, hysteresis ${FAN_CURVE_HYST_C} C, step down ${FAN_CURVE_STEP_DOWN_RPM} RPM every ${FAN_CURVE_INTERVAL} s"
 while :; do
   step "$(read_temp)"

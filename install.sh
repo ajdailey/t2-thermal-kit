@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Install, reconfigure or remove the t2-thermal-kit services. Run as root from
 # a checkout; a rerun with other options converges on the new selection.
+# Fan modes full and curve write /etc/modprobe.d/t2-fan-control.conf, which
+# enables macsmc_hwmon fan writes on Linux 7.3 and later and sets kernel taint
+# flag U; --fan-mode=none and --uninstall remove it.
 #
 #   ./install.sh                      power cap, fixed full fan speed, monitor
 #   ./install.sh --fan-mode=curve     fan speed from CPU temperature instead
@@ -17,6 +20,8 @@ SRC=$(dirname "$(readlink -f "$0")")
 LIBDIR=''
 UNITDIR=${T2TK_UNITDIR:-/etc/systemd/system}
 CONF=${T2TK_CONF:-/etc/default/t2-thermal-kit}
+MODPROBE_CONF=${T2TK_MODPROBEDIR:-/etc/modprobe.d}/t2-fan-control.conf
+FAN_CONTROL=${T2TK_SYSFS:-}/sys/module/macsmc_hwmon/parameters/fan_control
 
 FANMODE=full CAP=1 UNINSTALL=0 DRY=0
 for a in "$@"; do
@@ -29,7 +34,7 @@ for a in "$@"; do
       LIBDIR=${a#--prefix=}; LIBDIR=${LIBDIR%"${LIBDIR##*[!/]}"}
       [ -n "$LIBDIR" ] || { echo "--prefix must be at least two levels deep: '/'" >&2; exit 2; } ;;
     --dry-run) DRY=1 ;;
-    -h|--help) sed -n '2,14p' "$0" | cut -c3-; exit 0 ;;
+    -h|--help) sed -n '2,17p' "$0" | cut -c3-; exit 0 ;;
     *) echo "unknown option: $a (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -48,8 +53,9 @@ remove_unit() {
   run rm -f "$UNITDIR/$1.service"
 }
 
-# The marker file also records state; "thermald-masked" means the installer
-# masked thermald, so only then do uninstall and --no-cap unmask it.
+# The marker file also records state. "thermald-masked": the installer masked
+# thermald, so only then do uninstall and --no-cap unmask it.
+# "modprobe-fan-control": the installer wrote MODPROBE_CONF.
 mark_has() { grep -qx "$1" "$LIBDIR/$MARKER" 2>/dev/null; }
 mark_add() { echo "+ echo $1 >> $LIBDIR/$MARKER"; [ "$DRY" = 1 ] || echo "$1" >> "$LIBDIR/$MARKER"; }
 mark_del() { run sed -i "/^$1\$/d" "$LIBDIR/$MARKER"; }
@@ -61,6 +67,30 @@ restore_thermald() {
     run systemctl enable --now thermald.service
   fi
   mark_del thermald-masked
+}
+
+# Linux 7.3 and later: macsmc_hwmon accepts fan writes only with fan_control
+# set. The option has no effect on earlier kernels, so it is written on every
+# install and covers a later kernel upgrade.
+enable_fan_control() {
+  echo "+ echo options macsmc_hwmon fan_control=1 > $MODPROBE_CONF"
+  if [ "$DRY" = 0 ]; then
+    printf '%s\n' "# t2-thermal-kit: allow macsmc_hwmon fan writes" "options macsmc_hwmon fan_control=1" > "$MODPROBE_CONF"
+  fi
+  mark_has modprobe-fan-control || mark_add modprobe-fan-control
+  echo "Notice: on Linux 7.3 and later, $MODPROBE_CONF sets kernel taint flag U"
+  if [ "$(cat "$FAN_CONTROL" 2>/dev/null)" = N ]; then
+    echo "+ echo Y > $FAN_CONTROL"
+    [ "$DRY" = 1 ] || echo Y > "$FAN_CONTROL"
+    echo "macsmc_hwmon fan_control set to Y; no reboot needed"
+  fi
+}
+
+disable_fan_control() {
+  mark_has modprobe-fan-control || return 0
+  run rm -f "$MODPROBE_CONF"
+  mark_del modprobe-fan-control
+  echo "macsmc_hwmon fan_control stays set until reboot or module reload"
 }
 
 render_unit() {
@@ -102,6 +132,7 @@ if [ "$UNINSTALL" = 1 ]; then
   for u in "${ALL[@]}"; do remove_unit "$u"; done
   run systemctl daemon-reload
   restore_thermald
+  disable_fan_control
   if [ -e "$LIBDIR/$MARKER" ]; then
     run rm -rf "$LIBDIR"
   elif [ -e "$LIBDIR" ]; then
@@ -139,6 +170,7 @@ run install -m 755 "$SRC"/bin/*.sh "$LIBDIR/bin/"
 run install -m 644 "$SRC/lib/common.sh" "$LIBDIR/lib/"
 for u in "${want[@]}"; do render_unit "$u"; done
 run systemctl daemon-reload
+if [ "$FANMODE" = none ]; then disable_fan_control; else enable_fan_control; fi
 
 [ "$cap_removed" = 1 ] && restore_thermald
 if [ "$CAP" = 1 ] && thermald_masked && ! mark_has thermald-masked; then

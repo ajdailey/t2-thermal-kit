@@ -59,6 +59,22 @@ setup() {
   export T2TK_SYSFS=$R T2TK_CONF=$R/conf
 }
 
+# setup, with macsmc_hwmon (Linux 7.3 and later) in place of applesmc and its
+# fan_control parameter reading $1. hwmon1 is another driver's fan; discovery
+# skips it.
+setup_macsmc() {
+  local fc=$1 h; shift
+  setup "$@"; rm -rf "$F"
+  h=$R/sys/class/hwmon; F=$h/hwmon5
+  mkdir -p "$F" "$h/hwmon1" "$R/sys/module/macsmc_hwmon/parameters"
+  echo macsmc_hwmon > "$F/name"
+  echo 1700 > "$F/fan1_min"; echo 4400 > "$F/fan1_max"; echo 1800 > "$F/fan1_input"; echo 1800 > "$F/fan1_target"; echo Main > "$F/fan1_label"
+  echo 1000 > "$F/fan2_min"; echo 5000 > "$F/fan2_max"; echo 1100 > "$F/fan2_input"; echo 1100 > "$F/fan2_target"; echo Aux > "$F/fan2_label"
+  touch -d 2000-01-01 "$F"/fan*_min
+  echo nct6775 > "$h/hwmon1/name"; echo 0 > "$h/hwmon1/fan1_target"
+  echo "$fc" > "$R/sys/module/macsmc_hwmon/parameters/fan_control"
+}
+
 echo "== power-cap.sh"
 setup cap
 out=$("$REPO/bin/power-cap.sh" apply 2>&1); eq "apply rc" $? 0
@@ -140,7 +156,8 @@ for v in abc 0 0.0 -1 1.2.3; do
   "$REPO/bin/fan-curve.sh" >/dev/null 2>&1; eq "FAN_CURVE_INTERVAL=$v rejected" $? 1
 done
 setup curve-nodrv; rm -rf "$F"
-"$REPO/bin/fan-curve.sh" 2>/dev/null; eq "no driver rc" $? 1
+out=$("$REPO/bin/fan-curve.sh" 2>&1); eq "no driver rc" $? 3
+has "no driver message" "$out" "fan control not found"
 
 echo "== fan-curve.sh daemon"
 setup daemon FAN_CURVE_INTERVAL=0.1
@@ -158,6 +175,80 @@ setup daemon-frac FAN_CURVE_INTERVAL=.05
 "$REPO/bin/fan-curve.sh" >/dev/null 2>&1 & pid=$!
 wait_for "$F/fan1_output" 2375; eq "FAN_CURVE_INTERVAL=.05 accepted" "$(cat "$F/fan1_output")" 2375
 kill -TERM "$pid"; wait "$pid"
+
+echo "== macsmc_hwmon backend"
+setup_macsmc Y mfull
+eq "discovery skips other hwmon fans" "$(. "$REPO/lib/common.sh"; fan_dir)" "$F"
+eq "backend" "$(. "$REPO/lib/common.sh"; fan_backend "$F")" macsmc
+out=$("$REPO/bin/fan-full.sh" apply); eq "apply rc" $? 0
+eq "apply fan1 at max" "$(cat "$F/fan1_target")" 4400
+eq "apply fan2 at max" "$(cat "$F/fan2_target")" 5000
+has "apply reports target" "$out" "fan1: manual, target 4400 RPM"
+"$REPO/bin/fan-full.sh" restore >/dev/null; eq "restore rc" $? 0
+eq "restore fan1 writes 0" "$(cat "$F/fan1_target")" 0
+eq "restore fan2 writes 0" "$(cat "$F/fan2_target")" 0
+min_untouched "macsmc fan-full"
+setup_macsmc Y mfull-clamp FAN_RPM=9000
+"$REPO/bin/fan-full.sh" apply >/dev/null; eq "FAN_RPM above max: fan1 clamped" "$(cat "$F/fan1_target")" 4400
+setup_macsmc Y mfull-clamp-low FAN_RPM=500
+"$REPO/bin/fan-full.sh" apply >/dev/null; eq "FAN_RPM below min: fan1 clamped" "$(cat "$F/fan1_target")" 1700
+eq "FAN_RPM below min: fan2 clamped" "$(cat "$F/fan2_target")" 1000
+setup_macsmc Y mfull-dir "FAN_DIR=$TMP/mfull-dir/sys/class/hwmon/hwmon5"
+"$REPO/bin/fan-full.sh" apply >/dev/null; eq "FAN_DIR selects macsmc_hwmon" "$(cat "$F/fan1_target")" 4400
+setup_macsmc N mfull-off
+out=$("$REPO/bin/fan-full.sh" apply 2>&1); eq "fan_control off: apply rc" $? 1
+has "fan_control off: message" "$out" "/etc/modprobe.d/t2-fan-control.conf"
+eq "fan_control off: fan1 not written" "$(cat "$F/fan1_target")" 1800
+eq "fan_control off: fan2 not written" "$(cat "$F/fan2_target")" 1100
+out=$("$REPO/bin/fan-full.sh" restore); eq "fan_control off: restore rc" $? 0
+has "fan_control off: restore message" "$out" "nothing to restore"
+eq "fan_control off: restore writes nothing" "$(cat "$F/fan1_target")" 1800
+
+setup_macsmc Y mcurve
+(
+  T2TK_SOURCE_ONLY=1 . "$REPO/bin/fan-curve.sh"
+  init
+  f1() { cat "$F/fan1_target"; }
+  # the first write happens even when the firmware target already matches
+  echo 1700 > "$F/fan1_target"; touch -d 2000-01-01 "$F/fan1_target"
+  step 40000 >/dev/null; w=yes; [ "$(date -r "$F/fan1_target" +%F)" = 2000-01-01 ] && w=no
+  eq "step: first write always happens" "$w" yes
+  eq "step below low: fan1 min" "$(f1)" 1700
+  eq "step below low: fan2 min" "$(cat "$F/fan2_target")" 1000
+  step 60000 >/dev/null; eq "step midpoint: fan1" "$(f1)" 3050
+  step 75000 >/dev/null; eq "step above high: rises at once" "$(f1)" 4400
+  step 60000 >/dev/null; eq "step falls one step" "$(f1)" 4300
+  for _ in $(seq 20); do step 60000 >/dev/null; done
+  eq "step fall stops at hysteresis point" "$(f1)" 3455
+  step 61000 >/dev/null; eq "step inside hysteresis band: holds" "$(f1)" 3455
+  echo 2000 > "$F/fan1_target"; step 61000 > "$R/out"; out=$(cat "$R/out")
+  eq "target overwritten: reasserted" "$(f1)" 3455
+  has "target overwritten: logged" "$out" "fan1: target changed outside the kit"
+  step 61000 > "$R/out"; out=$(cat "$R/out")
+  hasnt "target matches again: no log" "$out" "target changed"
+  mv "$F/fan2_target" "$R/fan2_target"; mkdir "$F/fan2_target"
+  step 40000 > "$R/out" 2>&1; out=$(cat "$R/out")
+  has "write failure: failsafe" "$out" "write to"
+  eq "write failure: fan1 max" "$(f1)" 4400
+  rmdir "$F/fan2_target"; mv "$R/fan2_target" "$F/fan2_target"
+  min_untouched "macsmc fan-curve step"
+)
+setup_macsmc N mcurve-off
+out=$("$REPO/bin/fan-curve.sh" 2>&1); eq "fan_control off: fan-curve rc" $? 3
+has "fan_control off: fan-curve message" "$out" "macsmc_hwmon fan_control is off"
+eq "fan_control off: fan-curve writes nothing" "$(cat "$F/fan1_target")" 1800
+setup_macsmc Y mdaemon FAN_CURVE_INTERVAL=0.1
+"$REPO/bin/fan-curve.sh" > "$R/out" 2>&1 & pid=$!
+wait_for "$F/fan1_target" 2375; eq "daemon follows the curve at 55 C" "$(cat "$F/fan1_target")" 2375
+kill -TERM "$pid"; wait "$pid"; eq "SIGTERM rc" $? 0
+eq "SIGTERM: fan1 target 0" "$(cat "$F/fan1_target")" 0
+eq "SIGTERM: fan2 target 0" "$(cat "$F/fan2_target")" 0
+min_untouched "macsmc fan-curve daemon"
+setup_macsmc Y mmonitor LOG_INTERVAL=1 "LOG=$TMP/mmonitor/t2.log"
+"$REPO/bin/thermal-monitor.sh" & pid=$!
+for _ in $(seq 40); do [ -s "$R/t2.log" ] && break; sleep 0.1; done
+kill "$pid"; wait "$pid" 2>/dev/null
+has "monitor fan speed" "$(head -1 "$R/t2.log" 2>/dev/null)" "fan=1800"
 
 echo "== thermal-monitor.sh"
 setup monitor LOG_INTERVAL=1 "LOG=$TMP/monitor/t2.log"
@@ -181,7 +272,7 @@ cat > "$R/bin/systemctl" <<'EOF'
 exit 0
 EOF
 chmod 755 "$R/bin/systemctl"
-inst() { PATH=$R/bin:$PATH T2TK_UNITDIR=$R/units T2TK_CONF=$R/etc-conf "$REPO/install.sh" --dry-run "$@" 2>&1; }
+inst() { PATH=$R/bin:$PATH T2TK_UNITDIR=$R/units T2TK_MODPROBEDIR=$R/modprobe T2TK_CONF=$R/etc-conf "$REPO/install.sh" --dry-run "$@" 2>&1; }
 out=$(inst); eq "default rc" $? 0
 has "default: power cap" "$out" "systemd/t2-power-cap.service"
 has "default: full fan" "$out" "systemd/t2-fan-full.service"
@@ -189,6 +280,9 @@ has "default: monitor" "$out" "systemd/t2-thermal-monitor.service"
 has "default: masks thermald" "$out" "+ systemctl mask thermald.service"
 has "default: installs settings" "$out" "/etc-conf"
 has "default: prefix" "$out" "s|@LIBDIR@|/usr/local/lib/t2-thermal-kit|g"
+has "default: fan_control option" "$out" "+ echo options macsmc_hwmon fan_control=1 > $R/modprobe/t2-fan-control.conf"
+has "default: taint notice" "$out" "taint flag U"
+has "default: records the option" "$out" "+ echo modprobe-fan-control >> /usr/local/lib/t2-thermal-kit/.t2-thermal-kit"
 touch "$R/units/t2-fan-full.service"
 out=$(inst --fan-mode=curve)
 has "curve: curve unit" "$out" "systemd/t2-fan-curve.service"
@@ -254,6 +348,32 @@ hasnt "pre-masked thermald: --no-cap leaves it masked" "$out" "unmask"
 rm -rf "$R/units"/* "$R/kit"
 out=$(inst "--prefix=$R/kit")
 has "install masks thermald and records it" "$out" "+ echo thermald-masked >> $R/kit/.t2-thermal-kit"
+# fan_control option: written for a fan mode, removed only when recorded.
+rm -rf "$R/units"/* "$R/kit"; mkdir -p "$R/kit"; touch "$R/kit/.t2-thermal-kit"
+printf '[Service]\nExecStart=%s/bin/thermal-monitor.sh\n' "$R/kit" > "$R/units/t2-thermal-monitor.service"
+out=$(inst --fan-mode=none)
+hasnt "none, not recorded: option kept" "$out" "t2-fan-control.conf"
+out=$(inst --uninstall)
+hasnt "uninstall, not recorded: option kept" "$out" "t2-fan-control.conf"
+echo modprobe-fan-control > "$R/kit/.t2-thermal-kit"
+out=$(inst --fan-mode=none)
+has "none, recorded: removes the option" "$out" "+ rm -f $R/modprobe/t2-fan-control.conf"
+has "none, recorded: drops the record" "$out" "/^modprobe-fan-control\$/d"
+has "none, recorded: runtime parameter note" "$out" "stays set until reboot"
+out=$(inst --uninstall)
+has "uninstall, recorded: removes the option" "$out" "+ rm -f $R/modprobe/t2-fan-control.conf"
+out=$(inst --fan-mode=curve)
+has "curve: writes the option" "$out" "fan_control=1 > $R/modprobe/t2-fan-control.conf"
+hasnt "curve, recorded: not recorded twice" "$out" "echo modprobe-fan-control >>"
+hasnt "no macsmc_hwmon: parameter untouched" "$out" "echo Y >"
+P=$R/sys/module/macsmc_hwmon/parameters; mkdir -p "$P"; echo N > "$P/fan_control"
+out=$(inst --fan-mode=full)
+has "fan_control N: set at runtime" "$out" "+ echo Y > $P/fan_control"
+eq "dry run: parameter unchanged" "$(cat "$P/fan_control")" N
+echo Y > "$P/fan_control"
+out=$(inst --fan-mode=full)
+hasnt "fan_control Y: not written" "$out" "echo Y >"
+rm -rf "$R/sys/module" "$R/units"/* "$R/kit"
 inst --fan-mode=bogus >/dev/null; eq "bad fan mode rc" $? 2
 inst --prefix=relative >/dev/null; eq "relative prefix rc" $? 2
 

@@ -9,6 +9,8 @@ ExecStart=@LIBDIR@/bin/fan-curve.sh
 ExecStopPost=-@LIBDIR@/bin/fan-full.sh restore
 Restart=always
 RestartSec=5
+# 3: no fan driver, or macsmc_hwmon fan_control off
+RestartPreventExitStatus=3
 TimeoutStopSec=15
 
 [Install]

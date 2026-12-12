@@ -18,13 +18,36 @@ SYS=${T2TK_SYSFS:-}/sys
 
 RAPL=$SYS/class/powercap/intel-rapl:0
 
-# Prints the directory holding fanN_{manual,output,min,max,input}, or fails.
-# applesmc-t2-dkms binds to the ACPI device APP0001; the t2linux applesmc
-# exposes the same attributes under the platform device.
+MACSMC_FAN_CONTROL=$SYS/module/macsmc_hwmon/parameters/fan_control
+
+# Prints the fan backend of directory $1, or fails:
+# - applesmc: fanN_manual and fanN_output (applesmc-t2-dkms and t2linux
+#   applesmc, before Linux 7.3).
+# - macsmc: fanN_target (macsmc_hwmon, Linux 7.3 and later). A target write
+#   enters manual mode and 0 returns the fan to firmware control.
+fan_backend() {
+  if compgen -G "$1/fan*_manual" >/dev/null; then echo applesmc
+  elif compgen -G "$1/fan*_target" >/dev/null; then echo macsmc
+  else return 1
+  fi
+}
+
+# Prints the fan directory, or fails. FAN_DIR overrides the search: the
+# applesmc-t2-dkms ACPI device APP0001, the t2linux applesmc platform device,
+# then the hwmon device named macsmc_hwmon. Other hwmon drivers also have
+# fanN_target, so the name is checked.
 fan_dir() {
   local d
-  for d in ${FAN_DIR:-"$SYS"/bus/acpi/devices/APP0001:* "$SYS"/devices/platform/applesmc.768}; do
-    if compgen -G "$d/fan*_manual" >/dev/null; then echo "$d"; return 0; fi
+  if [ -n "$FAN_DIR" ]; then
+    # shellcheck disable=SC2086  # FAN_DIR may be a glob
+    for d in $FAN_DIR; do fan_backend "$d" >/dev/null && { echo "$d"; return 0; }; done
+    return 1
+  fi
+  for d in "$SYS"/bus/acpi/devices/APP0001:* "$SYS"/devices/platform/applesmc.768; do
+    [ "$(fan_backend "$d")" = applesmc ] && { echo "$d"; return 0; }
+  done
+  for d in "$SYS"/class/hwmon/hwmon*; do
+    [ "$(cat "$d/name" 2>/dev/null)" = macsmc_hwmon ] && [ "$(fan_backend "$d")" = macsmc ] && { echo "$d"; return 0; }
   done
   return 1
 }
@@ -34,15 +57,46 @@ fan_dir() {
 wait_fan_dir() {
   local i=0
   until fan_dir; do
-    [ "$i" -ge "$FAN_WAIT_S" ] && { echo "Apple SMC fan control not found (is the applesmc driver loaded?)" >&2; return 1; }
+    [ "$i" -ge "$FAN_WAIT_S" ] && { echo "Apple SMC fan control not found (is the applesmc or macsmc_hwmon driver loaded?)" >&2; return 1; }
     sleep 1; i=$((i + 1))
   done
 }
 
+# Fails with a message when directory $1 is macsmc_hwmon and its fan_control
+# parameter is not Y: every fanN_target write then fails with EOPNOTSUPP,
+# including 0.
+fan_writable() {
+  [ "$(fan_backend "$1")" = macsmc ] || return 0
+  [ "$(cat "$MACSMC_FAN_CONTROL" 2>/dev/null)" = Y ] && return 0
+  echo "macsmc_hwmon fan_control is off, so fan writes fail. Rerun install.sh, or put 'options macsmc_hwmon fan_control=1' in /etc/modprobe.d/t2-fan-control.conf and reload macsmc_hwmon or reboot." >&2
+  return 1
+}
+
 # Prints the fan names (fan1 fan2 ...) in directory $1.
 fan_names() {
-  local m
-  for m in "$1"/fan*_manual; do m=${m##*/}; echo "${m%_manual}"; done
+  local m s=_manual
+  [ "$(fan_backend "$1")" = macsmc ] && s=_target
+  for m in "$1"/fan*"$s"; do m=${m##*/}; echo "${m%"$s"}"; done
+}
+
+# Prints the file holding the RPM target of fan $2 in directory $1.
+fan_target_file() {
+  if [ -e "$1/${2}_manual" ]; then echo "$1/${2}_output"; else echo "$1/${2}_target"; fi
+}
+
+# Puts fan $2 in directory $1 under manual control at $3 RPM. The caller
+# clamps $3 to [fanN_min, fanN_max]: applesmc passes any value to the SMC.
+fan_set() {
+  if [ -e "$1/${2}_manual" ]; then
+    echo 1 > "$1/${2}_manual" && echo "$3" > "$1/${2}_output"
+  else
+    echo "$3" > "$1/${2}_target"
+  fi
+}
+
+# Returns fan $2 in directory $1 to firmware control.
+fan_release() {
+  if [ -e "$1/${2}_manual" ]; then echo 0 > "$1/${2}_manual"; else echo 0 > "$1/${2}_target"; fi
 }
 
 # Prints the coretemp hwmon directory, or fails.
