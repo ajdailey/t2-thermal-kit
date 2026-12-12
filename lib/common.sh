@@ -13,7 +13,7 @@ SYS=${T2TK_SYSFS:-}/sys
 : "${PL1_W:=65}" "${PL2_W:=65}" "${PL1_RESTORE_W:=100}" "${PL2_RESTORE_W:=125}"
 : "${FAN_RPM:=max}" "${FAN_WAIT_S:=30}" "${FAN_DIR:=}"
 : "${FAN_CURVE_LOW_C:=50}" "${FAN_CURVE_HIGH_C:=70}" "${FAN_CURVE_HYST_C:=3}"
-: "${FAN_CURVE_STEP_DOWN_RPM:=100}" "${FAN_CURVE_INTERVAL:=2}"
+: "${FAN_CURVE_STEP_DOWN_RPM:=100}" "${FAN_CURVE_INTERVAL:=2}" "${FAN_CURVE_HOLD_S:=30}"
 : "${LOG:=/var/log/t2-thermal-kit.log}" "${LOG_INTERVAL:=300}"
 
 RAPL=$SYS/class/powercap/intel-rapl:0

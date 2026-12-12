@@ -5,8 +5,9 @@
 # FAN_CURVE_HIGH_C, linear between.
 #
 # - Speed rises to the curve at once. It falls only once the temperature is
-#   FAN_CURVE_HYST_C below the point that set the current speed, by at most
-#   FAN_CURVE_STEP_DOWN_RPM per interval.
+#   FAN_CURVE_HYST_C below the point that set the current speed and has stayed
+#   there FAN_CURVE_HOLD_S seconds, by at most FAN_CURVE_STEP_DOWN_RPM per
+#   interval.
 # - Failsafe: an unreadable temperature or a failed sysfs write sets every fan
 #   to its maximum until a reading and the writes succeed again; speed then
 #   falls at the normal rate.
@@ -24,7 +25,7 @@ set -uo pipefail
 # shellcheck source=SCRIPTDIR/../lib/common.sh
 . "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/common.sh"
 
-declare -A FMIN FMAX CUR REASSERT
+declare -A FMIN FMAX CUR REASSERT FALL_SINCE
 FANS=() D='' BACKEND='' FAILSAFE=0
 
 log() { echo "fan-curve: $*"; }
@@ -74,7 +75,7 @@ failsafe() {
 # One control cycle. $1 is the package temperature in millidegrees C, or empty
 # when it could not be read.
 step() {
-  local t=$1 up down n span want_up want_down cur new
+  local t=$1 up down n span want_up want_down cur new now=${T2TK_NOW:-$SECONDS}
   if ! [[ $t =~ ^[0-9]+$ ]]; then failsafe "CPU package temperature unreadable"; return; fi
   up=$(curve "$t"); down=$(curve $((t + FAN_CURVE_HYST_C * 1000)))
   for n in "${FANS[@]}"; do
@@ -82,10 +83,16 @@ step() {
     want_up=$(( FMIN[$n] + span * up / 1000 ))
     want_down=$(( FMIN[$n] + span * down / 1000 ))
     cur=${CUR[$n]:-}
-    if [ -z "$cur" ] || [ "$want_up" -gt "$cur" ]; then new=$want_up
+    if [ -z "$cur" ] || [ "$want_up" -gt "$cur" ]; then new=$want_up; unset "FALL_SINCE[$n]"
     elif [ "$want_down" -lt "$cur" ]; then
-      new=$(( cur - FAN_CURVE_STEP_DOWN_RPM )); [ "$new" -lt "$want_down" ] && new=$want_down
-    else new=$cur
+      # Short temperature spikes would otherwise swing the fan between the
+      # curve and maximum: fall only once the drop has lasted FAN_CURVE_HOLD_S.
+      : "${FALL_SINCE[$n]:=$now}"
+      if [ $(( now - FALL_SINCE[$n] )) -ge "$FAN_CURVE_HOLD_S" ]; then
+        new=$(( cur - FAN_CURVE_STEP_DOWN_RPM )); [ "$new" -lt "$want_down" ] && new=$want_down
+      else new=$cur
+      fi
+    else new=$cur; unset "FALL_SINCE[$n]"
     fi
     set_fan "$n" "$new" || { failsafe "write to $D/$n failed"; return; }
   done
@@ -108,7 +115,7 @@ release() {
 # missing driver or macsmc_hwmon fan_control off.
 init() {
   local n v
-  for v in FAN_CURVE_LOW_C FAN_CURVE_HIGH_C FAN_CURVE_HYST_C FAN_CURVE_STEP_DOWN_RPM; do
+  for v in FAN_CURVE_LOW_C FAN_CURVE_HIGH_C FAN_CURVE_HYST_C FAN_CURVE_STEP_DOWN_RPM FAN_CURVE_HOLD_S; do
     [[ ${!v} =~ ^[0-9]+$ ]] || { echo "$v must be a non-negative integer, got '${!v}'" >&2; return 1; }
   done
   [ "$FAN_CURVE_HIGH_C" -gt "$FAN_CURVE_LOW_C" ] || { echo "FAN_CURVE_HIGH_C must be above FAN_CURVE_LOW_C" >&2; return 1; }
@@ -134,7 +141,7 @@ init() {
 trap release EXIT
 trap 'exit 0' TERM INT
 init || exit
-log "${#FANS[@]} fan(s) in $D; curve ${FAN_CURVE_LOW_C}-${FAN_CURVE_HIGH_C} C, hysteresis ${FAN_CURVE_HYST_C} C, step down ${FAN_CURVE_STEP_DOWN_RPM} RPM every ${FAN_CURVE_INTERVAL} s"
+log "${#FANS[@]} fan(s) in $D; curve ${FAN_CURVE_LOW_C}-${FAN_CURVE_HIGH_C} C, hysteresis ${FAN_CURVE_HYST_C} C, hold ${FAN_CURVE_HOLD_S} s, step down ${FAN_CURVE_STEP_DOWN_RPM} RPM every ${FAN_CURVE_INTERVAL} s"
 while :; do
   step "$(read_temp)"
   sleep "$FAN_CURVE_INTERVAL" & wait $!

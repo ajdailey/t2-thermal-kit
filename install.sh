@@ -90,7 +90,8 @@ disable_fan_control() {
   mark_has modprobe-fan-control || return 0
   run rm -f "$MODPROBE_CONF"
   mark_del modprobe-fan-control
-  echo "macsmc_hwmon fan_control stays set until reboot or module reload"
+  [ -e "$FAN_CONTROL" ] && echo "macsmc_hwmon fan_control stays set until reboot or module reload"
+  return 0
 }
 
 render_unit() {

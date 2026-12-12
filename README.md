@@ -27,10 +27,11 @@ under Proxmox VE, kernel 7.0, with
   PL1/PL2 at 65 W and back to 100/125 W on uninstall; a `thermald` masked
   beforehand left masked; the modprobe file written and removed.
 - `t2-fan-full`: fan in manual mode at 4400 RPM (read back about 4397).
-- `t2-fan-curve` under `stress-ng` load: 4400 RPM at up to 92 C; after the load,
-  100 RPM down every 2 s; back to 4400 at once on a rise. Under spiky virtual
-  machine load the speed swings between about 3300 and 4400 RPM several times
-  a minute.
+- `t2-fan-curve` with no hold (`FAN_CURVE_HOLD_S=0`) under `stress-ng` load:
+  4400 RPM at up to 92 C; after the load, 100 RPM down every 2 s; back to 4400
+  at once on a rise. Under spiky virtual machine load the speed swung between
+  about 3300 and 4400 RPM several times a minute, which `FAN_CURVE_HOLD_S`
+  addresses; the hold is not yet run on hardware.
 - `kill -9` of `t2-fan-curve`: `ExecStopPost` returned the fan to firmware
   control within 0.5 s, and systemd restarted the daemon after 5 s. In that
   window the firmware let the fan fall to about 2100 RPM at 80-88 C.
@@ -127,7 +128,7 @@ edit, for example `systemctl restart t2-fan-curve`.
 | `PL1_RESTORE_W`, `PL2_RESTORE_W` | 100, 125 | power cap, on stop |
 | `FAN_RPM` | `max` | fixed fan speed, clamped to each fan's min and max |
 | `FAN_CURVE_LOW_C`, `FAN_CURVE_HIGH_C` | 50, 70 | fan curve |
-| `FAN_CURVE_HYST_C` | 3 | fan curve |
+| `FAN_CURVE_HYST_C`, `FAN_CURVE_HOLD_S` | 3, 30 | fan curve |
 | `FAN_CURVE_STEP_DOWN_RPM`, `FAN_CURVE_INTERVAL` | 100, 2 | fan curve |
 | `FAN_WAIT_S`, `FAN_DIR` | 30, empty (search) | fan services |
 | `LOG`, `LOG_INTERVAL` | `/var/log/t2-thermal-kit.log`, 300 | monitor |
@@ -141,8 +142,10 @@ edit, for example `systemctl restart t2-fan-curve`.
 - At or below `FAN_CURVE_LOW_C`: minimum. At or above `FAN_CURVE_HIGH_C`:
   maximum. Linear between.
 - Speed rises to the curve at once. It falls only after the temperature drops
-  `FAN_CURVE_HYST_C` below the point that set the current speed, by at most
-  `FAN_CURVE_STEP_DOWN_RPM` per interval.
+  `FAN_CURVE_HYST_C` below the point that set the current speed and stays
+  there `FAN_CURVE_HOLD_S` seconds, by at most `FAN_CURVE_STEP_DOWN_RPM` per
+  interval. The hold keeps short load spikes from swinging the fan between the
+  curve and maximum; 0 disables it.
 - An unreadable temperature or a failed sysfs write sets every fan to maximum
   until both work again.
 - On stop, including a crash of the daemon, the fans return to firmware

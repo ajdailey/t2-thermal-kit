@@ -117,7 +117,7 @@ setup full-platform; mkdir -p "$R/sys/devices/platform"; mv "$F" "$R/sys/devices
 eq "t2linux applesmc path" "$(cat "$R/sys/devices/platform/applesmc.768/fan1_manual")" 1
 
 echo "== fan-curve.sh step()"
-setup curve
+setup curve FAN_CURVE_HOLD_S=0
 (
   T2TK_SOURCE_ONLY=1 . "$REPO/bin/fan-curve.sh"
   init
@@ -148,6 +148,22 @@ setup curve
   rmdir "$F/fan2_output"; mv "$R/fan2_output" "$F/fan2_output"
   min_untouched "fan-curve step"
 )
+setup curve-hold FAN_CURVE_HOLD_S=30
+(
+  T2TK_SOURCE_ONLY=1 . "$REPO/bin/fan-curve.sh"
+  init
+  f1() { cat "$F/fan1_output"; }
+  T2TK_NOW=100 step 75000 >/dev/null; eq "hold: rise at once" "$(f1)" 4400
+  T2TK_NOW=102 step 60000 >/dev/null; eq "hold: no fall at the start of a drop" "$(f1)" 4400
+  T2TK_NOW=120 step 60000 >/dev/null; eq "hold: no fall before FAN_CURVE_HOLD_S" "$(f1)" 4400
+  T2TK_NOW=124 step 75000 >/dev/null; eq "hold: spike keeps max" "$(f1)" 4400
+  T2TK_NOW=150 step 60000 >/dev/null; eq "hold: spike restarts the hold" "$(f1)" 4400
+  T2TK_NOW=179 step 60000 >/dev/null; eq "hold: no fall 29 s into the new drop" "$(f1)" 4400
+  T2TK_NOW=180 step 60000 >/dev/null; eq "hold: falls once the drop has lasted" "$(f1)" 4300
+  T2TK_NOW=182 step 60000 >/dev/null; eq "hold: keeps falling each interval" "$(f1)" 4200
+)
+setup curve-hold-bad FAN_CURVE_HOLD_S=-1
+"$REPO/bin/fan-curve.sh" >/dev/null 2>&1; eq "FAN_CURVE_HOLD_S=-1 rejected" $? 1
 setup curve-bad FAN_CURVE_LOW_C=70 FAN_CURVE_HIGH_C=50
 out=$("$REPO/bin/fan-curve.sh" 2>&1); eq "HIGH <= LOW rc" $? 1
 has "HIGH <= LOW message" "$out" "FAN_CURVE_HIGH_C must be above"
@@ -204,7 +220,7 @@ out=$("$REPO/bin/fan-full.sh" restore); eq "fan_control off: restore rc" $? 0
 has "fan_control off: restore message" "$out" "nothing to restore"
 eq "fan_control off: restore writes nothing" "$(cat "$F/fan1_target")" 1800
 
-setup_macsmc Y mcurve
+setup_macsmc Y mcurve FAN_CURVE_HOLD_S=0
 (
   T2TK_SOURCE_ONLY=1 . "$REPO/bin/fan-curve.sh"
   init
@@ -372,9 +388,12 @@ echo modprobe-fan-control > "$R/kit/.t2-thermal-kit"
 out=$(inst --fan-mode=none)
 has "none, recorded: removes the option" "$out" "+ rm -f $R/modprobe/t2-fan-control.conf"
 has "none, recorded: drops the record" "$out" "/^modprobe-fan-control\$/d"
-has "none, recorded: runtime parameter note" "$out" "stays set until reboot"
+hasnt "none, no macsmc_hwmon: no runtime parameter note" "$out" "stays set until reboot"
+mkdir -p "$R/sys/module/macsmc_hwmon/parameters"; echo Y > "$R/sys/module/macsmc_hwmon/parameters/fan_control"
 out=$(inst --uninstall)
 has "uninstall, recorded: removes the option" "$out" "+ rm -f $R/modprobe/t2-fan-control.conf"
+has "uninstall, macsmc_hwmon loaded: runtime parameter note" "$out" "stays set until reboot"
+rm -rf "$R/sys/module"
 out=$(inst --fan-mode=curve)
 has "curve: writes the option" "$out" "fan_control=1 > $R/modprobe/t2-fan-control.conf"
 hasnt "curve, recorded: not recorded twice" "$out" "echo modprobe-fan-control >>"
