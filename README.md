@@ -20,7 +20,8 @@ a `thermald` it masked itself: one already masked stays masked.
 ## Hardware
 
 Verified read-only on the Mac mini 2018 (`Macmini8,1`, i7-8700B, one fan,
-1700-4400 RPM) under Proxmox VE with applesmc-t2-dkms 0.1.0:
+1700-4400 RPM) under Proxmox VE with
+[applesmc-t2-dkms v0.1.0](https://github.com/ajdailey/applesmc-t2-dkms/releases/tag/v0.1.0):
 
 - Fan, fan limit, package temperature and RAPL discovery.
 - The curve values computed from the real fan limits.
@@ -38,8 +39,10 @@ The fan services need an applesmc driver with T2 support; the power cap and the
 monitor do not. Supported drivers:
 
 - [applesmc-t2-dkms](https://github.com/ajdailey/applesmc-t2-dkms), recommended:
-  the t2linux AppleSMC patches as a DKMS module for stock kernels. Fans appear
-  under `/sys/bus/acpi/devices/APP0001:00/`.
+  the t2linux AppleSMC patches as a DKMS module for stock kernels before 7.3.
+  Fans appear under `/sys/bus/acpi/devices/APP0001:00/`, with the attributes
+  described in its
+  [stable fan interface](https://github.com/ajdailey/applesmc-t2-dkms/blob/v0.1.0/docs/INTERFACE.md#stable-fan-interface).
 - The `applesmc` driver of a t2linux kernel, with fans under
   `/sys/devices/platform/applesmc.768/`.
 
