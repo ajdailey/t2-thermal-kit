@@ -42,14 +42,14 @@ not.
 
 | Kernel | Driver | Fan directory | Written |
 |---|---|---|---|
-| Before 7.3 | [applesmc-t2-dkms](https://github.com/ajdailey/applesmc-t2-dkms) v0.1.0, recommended | `/sys/bus/acpi/devices/APP0001:00/` | `fanN_manual`, `fanN_output` |
+| Before 7.3 | [applesmc-t2-dkms](https://github.com/ajdailey/applesmc-t2-dkms) v0.1.0 or later, recommended | `/sys/bus/acpi/devices/APP0001:00/` | `fanN_manual`, `fanN_output` |
 | Before 7.3 | `applesmc` of a t2linux kernel | `/sys/devices/platform/applesmc.768/` | `fanN_manual`, `fanN_output` |
-| 7.3 and later | `macsmc_hwmon`, packaged by applesmc-t2-dkms `main` | hwmon directory whose `name` is `macsmc_hwmon` | `fanN_target` |
+| 7.3 and later | `macsmc_hwmon`, packaged by applesmc-t2-dkms v0.2.0 | hwmon directory whose `name` is `macsmc_hwmon` | `fanN_target` |
 
 The driver interfaces are the
-[stable fan interface](https://github.com/ajdailey/applesmc-t2-dkms/blob/v0.1.0/docs/INTERFACE.md#stable-fan-interface)
+[stable fan interface](https://github.com/ajdailey/applesmc-t2-dkms/blob/v0.2.0/docs/INTERFACE.md#stable-fan-interface)
 before 7.3 and the
-[Linux 7.3 section](https://github.com/ajdailey/applesmc-t2-dkms/blob/bdc4da3/docs/INTERFACE.md#linux-73-and-later)
+[Linux 7.3 section](https://github.com/ajdailey/applesmc-t2-dkms/blob/v0.2.0/docs/INTERFACE.md#linux-73-and-later)
 from 7.3. `macsmc_hwmon` support follows that section, which is read from the
 driver source; it is tested only against the fake sysfs tree:
 
@@ -98,7 +98,7 @@ The installer:
   fan writes. On Linux 7.3 and later the option sets kernel taint flag `U`, and
   the installer prints a notice; on earlier kernels it has no effect. If the
   module is loaded with `fan_control` off, the installer also sets it to `Y` at
-  runtime, so no reboot is needed.
+  runtime, so no reboot is needed; that write sets taint flag `U` at once.
 
 A rerun with other options converges on the new selection and keeps the
 installed script directory unless `--prefix` is given:

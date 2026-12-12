@@ -82,7 +82,7 @@ enable_fan_control() {
   if [ "$(cat "$FAN_CONTROL" 2>/dev/null)" = N ]; then
     echo "+ echo Y > $FAN_CONTROL"
     [ "$DRY" = 1 ] || echo Y > "$FAN_CONTROL"
-    echo "macsmc_hwmon fan_control set to Y; no reboot needed"
+    echo "macsmc_hwmon fan_control set to Y; no reboot needed. The kernel now carries taint flag U"
   fi
 }
 
@@ -106,15 +106,17 @@ MARKER=.t2-thermal-kit
 
 # Script directory named by the installed units' ExecStart, if any.
 installed_libdir() {
-  local u
+  local u d
   for u in "${ALL[@]}"; do
-    if installed "$u"; then sed -n 's|^ExecStart=-\{0,1\}\(/.*\)/bin/[a-z-]*\.sh.*|\1|p' "$UNITDIR/$u.service"; fi
-  done | head -n 1
+    installed "$u" || continue
+    d=$(sed -n 's|^ExecStart=-\{0,1\}\(/.*\)/bin/[a-z-]*\.sh.*|\1|p' "$UNITDIR/$u.service")
+    if [ -n "$d" ]; then echo "${d%%$'\n'*}"; return 0; fi
+  done
 }
 
 old=$(installed_libdir)
 if [ -z "$LIBDIR" ]; then
-  LIBDIR=${old:-/usr/local/lib/t2-thermal-kit}
+  LIBDIR=${old:-${T2TK_DEFAULT_LIBDIR:-/usr/local/lib/t2-thermal-kit}}
 elif [ "$UNINSTALL" = 1 ] && [ -n "$old" ] && [ "$old" != "$LIBDIR" ]; then
   echo "Installed units use $old; removing that instead of $LIBDIR"; LIBDIR=$old
 fi

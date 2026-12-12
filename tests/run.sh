@@ -272,17 +272,30 @@ cat > "$R/bin/systemctl" <<'EOF'
 exit 0
 EOF
 chmod 755 "$R/bin/systemctl"
-inst() { PATH=$R/bin:$PATH T2TK_UNITDIR=$R/units T2TK_MODPROBEDIR=$R/modprobe T2TK_CONF=$R/etc-conf "$REPO/install.sh" --dry-run "$@" 2>&1; }
+# T2TK_DEFAULT_LIBDIR keeps the tests off a real install at the default path.
+inst() { PATH=$R/bin:$PATH T2TK_DEFAULT_LIBDIR=$R/default-lib T2TK_UNITDIR=$R/units T2TK_MODPROBEDIR=$R/modprobe T2TK_CONF=$R/etc-conf "$REPO/install.sh" --dry-run "$@" 2>&1; }
 out=$(inst); eq "default rc" $? 0
 has "default: power cap" "$out" "systemd/t2-power-cap.service"
 has "default: full fan" "$out" "systemd/t2-fan-full.service"
 has "default: monitor" "$out" "systemd/t2-thermal-monitor.service"
 has "default: masks thermald" "$out" "+ systemctl mask thermald.service"
 has "default: installs settings" "$out" "/etc-conf"
-has "default: prefix" "$out" "s|@LIBDIR@|/usr/local/lib/t2-thermal-kit|g"
+has "default: prefix" "$out" "s|@LIBDIR@|$R/default-lib|g"
 has "default: fan_control option" "$out" "+ echo options macsmc_hwmon fan_control=1 > $R/modprobe/t2-fan-control.conf"
 has "default: taint notice" "$out" "taint flag U"
-has "default: records the option" "$out" "+ echo modprobe-fan-control >> /usr/local/lib/t2-thermal-kit/.t2-thermal-kit"
+has "default: records the option" "$out" "+ echo modprobe-fan-control >> $R/default-lib/.t2-thermal-kit"
+has "default script directory" "$(cat "$REPO/install.sh")" 'T2TK_DEFAULT_LIBDIR:-/usr/local/lib/t2-thermal-kit'
+# Several installed units: head in a pipeline once sent SIGPIPE to the loop and
+# set -e exited 141 on every rerun and uninstall.
+mkdir -p "$R/lib-multi"; touch "$R/lib-multi/.t2-thermal-kit"
+for u in t2-power-cap:power-cap t2-fan-full:fan-full t2-thermal-monitor:thermal-monitor; do
+  printf '[Service]\nExecStart=%s/bin/%s.sh apply\n' "$R/lib-multi" "${u#*:}" > "$R/units/${u%%:*}.service"
+done
+out=$(inst --fan-mode=curve); eq "3 units installed: rerun rc" $? 0
+has "3 units installed: rerun keeps libdir" "$out" "s|@LIBDIR@|$R/lib-multi|g"
+out=$(inst --uninstall); eq "3 units installed: uninstall rc" $? 0
+has "3 units installed: uninstall libdir" "$out" "+ rm -rf $R/lib-multi"
+rm -rf "$R/units"/* "$R/lib-multi"
 touch "$R/units/t2-fan-full.service"
 out=$(inst --fan-mode=curve)
 has "curve: curve unit" "$out" "systemd/t2-fan-curve.service"
@@ -327,7 +340,7 @@ rm "$R/units/t2-thermal-monitor.service"
 mkdir -p "$R/full"; touch "$R/full/other"
 out=$(inst "--prefix=$R/full"); eq "install into a foreign non-empty dir rc" $? 2
 has "install into a foreign dir: message" "$out" "has no .t2-thermal-kit"
-out=$(inst); has "install writes the marker" "$out" "+ touch /usr/local/lib/t2-thermal-kit/.t2-thermal-kit"
+out=$(inst); has "install writes the marker" "$out" "+ touch $R/default-lib/.t2-thermal-kit"
 has "power cap reloads, not restarts" "$out" "+ systemctl reload-or-restart t2-power-cap.service"
 # thermald masked by an admin before install: the kit leaves it masked.
 rm -rf "$R/units"/* "$R/kit"; ln -s /dev/null "$R/units/thermald.service"
