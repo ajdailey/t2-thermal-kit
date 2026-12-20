@@ -239,7 +239,7 @@ Read a service's messages with `journalctl -b -u <service>`.
 | `macsmc_hwmon fan_control is off` | Run `install.sh` again with fan mode `full` or `curve`, then start the service. |
 | `t2-fan-curve` keeps restarting with a message naming a setting | Correct that setting in `/etc/default/t2-thermal-kit`, then `systemctl restart t2-fan-curve`. |
 | `failsafe: ...; all fans to maximum` | The message gives the cause. For an unreadable temperature, load `coretemp`. The fans follow the curve again once the temperature reads and the writes succeed. |
-| `target changed outside the kit` | Another program writes the fan speed. Stop it; see the note on T2FanRD under [Fan driver](#fan-driver). |
+| `target changed outside the kit` | The firmware took fan control back, for example after resume, or another program wrote the fan speed. `t2-fan-curve` sets the speed again. If the message repeats, stop the other fan program; see the note on T2FanRD under [Fan driver](#fan-driver). |
 | A log field reads `-` | The source for that field is missing: load `coretemp` for `temp`, `intel_rapl_msr` for `PL1` and `avgW`, a fan driver for `fan`. |
 
 ## Log format
