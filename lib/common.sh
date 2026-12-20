@@ -90,7 +90,11 @@ fan_set() {
   if [ -e "$1/${2}_manual" ]; then
     echo 1 > "$1/${2}_manual" && echo "$3" > "$1/${2}_output"
   else
-    echo "$3" > "$1/${2}_target"
+    # The driver writes the SMC mode key only after a 0 clears its manual
+    # flag, and that flag can stay set after the SMC leaves manual mode
+    # (resume, firmware takeover). The 0 first re-enters manual mode whatever
+    # the readback shows; the fan is under firmware control between the writes.
+    echo 0 > "$1/${2}_target" && echo "$3" > "$1/${2}_target"
   fi
 }
 

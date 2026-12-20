@@ -101,7 +101,9 @@ render_unit() {
   chmod 644 "$UNITDIR/$1.service"
 }
 
-ALL=(t2-power-cap t2-fan-full t2-fan-curve t2-thermal-monitor)
+ALL=(t2-power-cap t2-fan-full t2-fan-full-resume t2-fan-curve t2-thermal-monitor)
+# Enabled for the sleep targets, never started by the installer.
+RESUME=t2-fan-full-resume
 # Written to LIBDIR at install. Uninstall deletes only a directory holding it.
 MARKER=.t2-thermal-kit
 
@@ -148,6 +150,7 @@ fi
 want=(t2-thermal-monitor)
 [ "$CAP" = 1 ] && want=(t2-power-cap "${want[@]}")
 [ "$FANMODE" != none ] && want=("t2-fan-$FANMODE" "${want[@]}")
+[ "$FANMODE" = full ] && want+=("$RESUME")
 
 # Units dropped from the selection go first, so the old fan unit hands the
 # fans back before the new one starts.
@@ -184,13 +187,15 @@ elif [ "$CAP" = 1 ] && ! thermald_masked && unit_exists thermald; then
   mark_add thermald-masked
 fi
 # A rerun picks up new scripts and settings. The fixed-setting units reload
-# (ExecReload reapplies) so the firmware values never return in between.
+# (ExecReload reapplies) instead of stopping, which would restore the firmware
+# values first.
 for u in "${want[@]}"; do
   run systemctl enable "$u.service"
-  run systemctl reload-or-restart "$u.service"
+  [ "$u" = "$RESUME" ] || run systemctl reload-or-restart "$u.service"
 done
 
 if [ "$DRY" = 0 ]; then
   echo
-  systemctl --no-pager --lines=3 status "${want[@]/%/.service}" | grep -E "●|Active:|limits|manual|fan" || true
+  status=(); for u in "${want[@]}"; do [ "$u" = "$RESUME" ] || status+=("$u.service"); done
+  systemctl --no-pager --lines=3 status "${status[@]}" | grep -E "●|Active:|limits|manual|fan" || true
 fi

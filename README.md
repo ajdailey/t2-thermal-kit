@@ -8,7 +8,7 @@ one settings file.
 | Service | Function | Needs |
 |---|---|---|
 | `t2-power-cap` | Sets the CPU package power limits PL1 (sustained) and PL2 (short-term) through intel-rapl, and restores the firmware values on stop. | `intel_rapl` |
-| `t2-fan-full` | Runs every fan in manual mode at a fixed speed, `max` by default. Firmware control on stop. | [fan driver](#fan-driver) |
+| `t2-fan-full` | Runs every fan in manual mode at a fixed speed, `max` by default. Firmware control on stop. `t2-fan-full-resume`, installed with it, reapplies the speed after suspend and resume. | [fan driver](#fan-driver) |
 | `t2-fan-curve` | Sets fan speed from the CPU package temperature every 2 s. Firmware control on stop. | [fan driver](#fan-driver) |
 | `t2-thermal-monitor` | Every 5 minutes, logs load, power limit, average package power, throttle counters, CPU package temperature and fan speed to `/var/log/t2-thermal-kit.log`. | `intel_rapl`, `coretemp` |
 
@@ -147,7 +147,7 @@ Run `install.sh` again with the new options. The installer:
 
 - Stops and removes the units left out of the new selection.
 - Reloads `t2-power-cap` and `t2-fan-full`, which applies their settings
-  without passing through the firmware values, and restarts the other units.
+  without stopping them, and restarts the other units.
 - Keeps the installed script directory unless `--prefix` is given.
 
 `t2-fan-full` and `t2-fan-curve` cannot run together.

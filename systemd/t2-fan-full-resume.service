@@ -1,0 +1,11 @@
+[Unit]
+Description=Reapply the fixed fan speed after resume
+After=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
+
+[Service]
+Type=oneshot
+# The SMC can take the fans back across suspend. Acts only while t2-fan-full runs.
+ExecStart=systemctl try-reload-or-restart t2-fan-full.service
+
+[Install]
+WantedBy=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target

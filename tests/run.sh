@@ -223,6 +223,22 @@ eq "fan_control off: fan2 not written" "$(cat "$F/fan2_target")" 1100
 out=$("$REPO/bin/fan-full.sh" restore); eq "fan_control off: restore rc" $? 0
 has "fan_control off: restore message" "$out" "nothing to restore"
 eq "fan_control off: restore writes nothing" "$(cat "$F/fan1_target")" 1800
+# After resume the SMC can leave manual mode while the driver's manual flag
+# stays set; only 0 then the target re-enters it, whatever the readback. The
+# echo wrapper logs each write.
+setup_macsmc Y mfull-resume
+(
+  . "$REPO/lib/common.sh"
+  echo() { builtin echo "$@" | tee -a "$R/writes"; }
+  fan_set "$F" fan1 4400; tr '\n' ' ' < "$R/writes" > "$R/first"
+  : > "$R/writes"; fan_set "$F" fan1 4400; tr '\n' ' ' < "$R/writes" > "$R/again"
+  builtin echo 1800 > "$F/fan1_target"; : > "$R/writes"; fan_set "$F" fan1 4400
+  tr '\n' ' ' < "$R/writes" > "$R/resumed"
+)
+eq "macsmc fan_set: first apply writes 0, target" "$(cat "$R/first")" "0 4400 "
+eq "macsmc fan_set: unchanged target writes 0, target" "$(cat "$R/again")" "0 4400 "
+eq "macsmc fan_set: after takeover writes 0, target" "$(cat "$R/resumed")" "0 4400 "
+eq "macsmc fan_set: after takeover target" "$(cat "$F/fan1_target")" 4400
 
 setup_macsmc Y mcurve FAN_CURVE_HOLD_S=0
 (
@@ -297,6 +313,9 @@ inst() { PATH=$R/bin:$PATH T2TK_DEFAULT_LIBDIR=$R/default-lib T2TK_UNITDIR=$R/un
 out=$(inst); eq "default rc" $? 0
 has "default: power cap" "$out" "systemd/t2-power-cap.service"
 has "default: full fan" "$out" "systemd/t2-fan-full.service"
+has "default: resume unit" "$out" "systemd/t2-fan-full-resume.service"
+has "default: resume unit enabled" "$out" "+ systemctl enable t2-fan-full-resume.service"
+hasnt "default: resume unit not started" "$out" "reload-or-restart t2-fan-full-resume"
 has "default: monitor" "$out" "systemd/t2-thermal-monitor.service"
 has "default: masks thermald" "$out" "+ systemctl mask thermald.service"
 has "default: installs settings" "$out" "/etc-conf"
@@ -316,9 +335,11 @@ has "3 units installed: rerun keeps libdir" "$out" "s|@LIBDIR@|$R/lib-multi|g"
 out=$(inst --uninstall); eq "3 units installed: uninstall rc" $? 0
 has "3 units installed: uninstall libdir" "$out" "+ rm -rf $R/lib-multi"
 rm -rf "$R/units"/* "$R/lib-multi"
-touch "$R/units/t2-fan-full.service"
+touch "$R/units/t2-fan-full.service" "$R/units/t2-fan-full-resume.service"
 out=$(inst --fan-mode=curve)
 has "curve: curve unit" "$out" "systemd/t2-fan-curve.service"
+has "curve: removes resume unit" "$out" "+ systemctl disable --now t2-fan-full-resume.service"
+hasnt "curve: no resume unit" "$out" "t2-fan-full-resume.service >"
 has "curve: stops full-speed unit" "$out" "+ systemctl disable --now t2-fan-full.service"
 first=$(grep -n -e "disable --now t2-fan-full" -e "t2-fan-curve.service >" <<<"$out" | head -1)
 has "curve: old fan unit stops first" "$first" "disable --now t2-fan-full"
