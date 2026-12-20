@@ -7,15 +7,15 @@ one settings file.
 
 | Service | Function | Needs |
 |---|---|---|
-| `t2-power-cap` | Sets the CPU package power limits PL1 (sustained) and PL2 (short-term) through intel-rapl, and restores the firmware values on stop. Disables and masks `thermald`. | `intel_rapl` |
-| `t2-fan-full` | Every fan in manual mode at a fixed speed, `max` by default. Firmware control on stop. | [fan driver](#fan-driver) |
-| `t2-fan-curve` | Fan speed from the CPU package temperature, every 2 s. Firmware control on stop. | [fan driver](#fan-driver) |
+| `t2-power-cap` | Sets the CPU package power limits PL1 (sustained) and PL2 (short-term) through intel-rapl, and restores the firmware values on stop. | `intel_rapl` |
+| `t2-fan-full` | Runs every fan in manual mode at a fixed speed, `max` by default. Firmware control on stop. | [fan driver](#fan-driver) |
+| `t2-fan-curve` | Sets fan speed from the CPU package temperature every 2 s. Firmware control on stop. | [fan driver](#fan-driver) |
 | `t2-thermal-monitor` | Every 5 minutes, logs load, power limit, average package power, throttle counters, CPU package temperature and fan speed to `/var/log/t2-thermal-kit.log`. | `intel_rapl`, `coretemp` |
 
-`thermald --adaptive` rewrites the RAPL limits, so `t2-power-cap` declares
-`Conflicts=thermald.service` and the installer masks `thermald` while the cap is
-installed. The installer records the mask in its marker file and unmasks only
-a `thermald` it masked itself: one already masked stays masked.
+Installing the power cap stops and masks `thermald`, because
+`thermald --adaptive` rewrites the power limits. Uninstalling unmasks
+`thermald` only if the installer masked it; a `thermald` already masked stays
+masked.
 
 ## Hardware
 
@@ -30,22 +30,23 @@ under Proxmox VE, kernel 7.0, with
 - `t2-fan-curve` with no hold (`FAN_CURVE_HOLD_S=0`) under `stress-ng` load:
   4400 RPM at up to 92 C; after the load, 100 RPM down every 2 s; back to 4400
   at once on a rise. Under spiky virtual machine load the speed swung between
-  about 3300 and 4400 RPM several times a minute, which `FAN_CURVE_HOLD_S`
-  addresses; the hold is not yet run on hardware.
-- `kill -9` of `t2-fan-curve`: `ExecStopPost` returned the fan to firmware
-  control within 0.5 s, and systemd restarted the daemon after 5 s. In that
-  window the firmware let the fan fall to about 2100 RPM at 80-88 C.
+  about 3300 and 4400 RPM several times a minute. `FAN_CURVE_HOLD_S` damps
+  this and is not yet run on hardware.
+- `kill -9` of `t2-fan-curve`: the fan returned to firmware control within
+  0.5 s, and systemd restarted the service after 5 s. In that window the
+  firmware let the fan fall to about 2100 RPM at 80-88 C.
 - Switching `--fan-mode` between `full` and `curve`.
-- `systemd-analyze verify` on the rendered units.
+- `systemd-analyze verify` on the installed units.
 
-The Linux 7.3 `macsmc_hwmon` backend is not yet run on hardware; it is tested
-against a fake sysfs tree (`tests/run.sh`). Other Intel T2 models are untested.
+Fan control through the Linux 7.3 `macsmc_hwmon` driver is not yet run on
+hardware; it is tested against a fake sysfs tree (`tests/run.sh`). Other Intel
+T2 models are untested.
 The scripts read fan count and limits from sysfs and hard-code no model.
 
 ## Fan driver
 
-The fan services need one of these drivers; the power cap and the monitor do
-not.
+`t2-fan-full` and `t2-fan-curve` need one of these drivers. The power cap and
+the monitor run without one.
 
 | Kernel | Driver | Fan directory | Written |
 |---|---|---|---|
@@ -53,128 +54,193 @@ not.
 | Before 7.3 | `applesmc` of a t2linux kernel | `/sys/devices/platform/applesmc.768/` | `fanN_manual`, `fanN_output` |
 | 7.3 and later | `macsmc_hwmon`, packaged by applesmc-t2-dkms v0.2.0 | hwmon directory whose `name` is `macsmc_hwmon` | `fanN_target` |
 
-The driver interfaces are the
-[stable fan interface](https://github.com/ajdailey/applesmc-t2-dkms/blob/v0.2.0/docs/INTERFACE.md#stable-fan-interface)
-before 7.3 and the
-[Linux 7.3 section](https://github.com/ajdailey/applesmc-t2-dkms/blob/v0.2.0/docs/INTERFACE.md#linux-73-and-later)
-from 7.3. `macsmc_hwmon` support follows that section, which is read from the
-driver source; it is tested only against the fake sysfs tree:
-
-- A `fanN_target` write in [`fanN_min`, `fanN_max`] enters manual control and
-  0 returns the fan to firmware control.
-- Every write, 0 included, fails with `EOPNOTSUPP` unless the module parameter
-  `fan_control` reads `Y`; the installer enables it (see [Install](#install)).
-  With it off, `t2-fan-full` fails to start, `t2-fan-curve` exits with status 3
-  and systemd does not restart it, and the restore on stop exits 0.
-- When `fanN_target` reads back other than the target set, the SMC has left
-  manual mode; `t2-fan-curve` writes 0 and then the target again.
-
-Set `FAN_DIR` for any other location; the attributes in it select the backend.
-The fan services need write access. Neither writes `fanN_min`. The driver
-before 7.3 exposes it writable, but the Mac mini 2018 rejects the write with
-`EIO`, and its effect on other models is unverified.
+- On Linux 7.3 and later, `macsmc_hwmon` accepts fan writes only while its
+  module parameter `fan_control` is `Y`. The installer sets it; see
+  [Install](#install).
+- Set `FAN_DIR` in the settings file for a fan directory not listed above.
+- The kit never changes a fan's minimum speed (`fanN_min`).
+- The driver interfaces are described in the applesmc-t2-dkms
+  [stable fan interface](https://github.com/ajdailey/applesmc-t2-dkms/blob/v0.2.0/docs/INTERFACE.md#stable-fan-interface)
+  (before 7.3) and
+  [Linux 7.3 section](https://github.com/ajdailey/applesmc-t2-dkms/blob/v0.2.0/docs/INTERFACE.md#linux-73-and-later).
 
 [T2FanRD](https://github.com/GnomedDev/T2FanRD) is an alternative fan daemon.
 Do not run it together with `t2-fan-full` or `t2-fan-curve`: both write the
-same attributes. Install with `--fan-mode=none` to use the power cap and the
-monitor alongside it.
+same fan settings. To use the power cap and the monitor with T2FanRD, install
+with `--fan-mode=none`.
 
 ## Install
 
-As root, from a checkout:
+**Prerequisites**
 
-```
-./install.sh --dry-run            # print the commands, change nothing
-./install.sh                      # power cap, full fan speed, monitor
-./install.sh --fan-mode=curve     # fan curve instead of full speed
-./install.sh --fan-mode=none      # no fan control (alias --no-fan)
-./install.sh --no-cap             # no power cap
-```
+- A root shell on the Mac.
+- A copy of this repository: a clone or a release archive. Downloading it
+  needs network access; the kit needs none at runtime.
+- For fan control, a [fan driver](#fan-driver) installed.
 
-The installer:
+**Note:** Fan modes `full` and `curve` write
+`/etc/modprobe.d/t2-fan-control.conf` with
+`options macsmc_hwmon fan_control=1`. On Linux 7.3 and later this sets kernel
+taint flag `U`, and the installer prints a notice. If `macsmc_hwmon` is
+already loaded with `fan_control` off, the installer also sets it to `Y` at
+once, so no reboot is needed. On earlier kernels the file has no effect.
 
-- Copies the scripts to `/usr/local/lib/t2-thermal-kit` and marks the directory
-  with a `.t2-thermal-kit` file. `--prefix=DIR` chooses another directory: at
-  least two levels deep, and empty or already marked.
-- Writes the units to `/etc/systemd/system`.
-- Creates `/etc/default/t2-thermal-kit` from `t2-thermal-kit.conf` if it does
-  not exist.
-- For `--fan-mode=full` and `curve`, writes
-  `/etc/modprobe.d/t2-fan-control.conf` with
-  `options macsmc_hwmon fan_control=1`, which `macsmc_hwmon` needs to accept
-  fan writes. On Linux 7.3 and later the option sets kernel taint flag `U`, and
-  the installer prints a notice; on earlier kernels it has no effect. If the
-  module is loaded with `fan_control` off, the installer also sets it to `Y` at
-  runtime, so no reboot is needed; that write sets taint flag `U` at once.
+**Procedure**
 
-A rerun with other options converges on the new selection and keeps the
-installed script directory unless `--prefix` is given:
+1. From the repository copy, preview the changes:
 
-- Units left out of the selection are stopped and removed first.
-- `t2-power-cap` and `t2-fan-full` reload, reapplying their settings without
-  passing through the firmware values. The other units restart.
-- `t2-fan-full` and `t2-fan-curve` conflict, so only one runs.
+   ```
+   ./install.sh --dry-run
+   ```
+
+2. Install, choosing the fan mode:
+
+   ```
+   ./install.sh                      # power cap, full fan speed, monitor
+   ./install.sh --fan-mode=curve     # fan speed from CPU temperature instead
+   ./install.sh --fan-mode=none      # no fan control (--no-fan is the same)
+   ./install.sh --no-cap             # add to any of the above: no power cap
+   ```
+
+The installer copies the scripts to `/usr/local/lib/t2-thermal-kit`, writes
+the units to `/etc/systemd/system`, and creates `/etc/default/t2-thermal-kit`
+from `t2-thermal-kit.conf` if that file does not exist. `--prefix=DIR`
+installs the scripts to another directory; it must be at least two levels deep
+and either empty or an earlier install location.
+
+**Verification**
+
+1. Check the services:
+
+   ```
+   systemctl status t2-power-cap t2-fan-full t2-fan-curve t2-thermal-monitor
+   ```
+
+   `t2-power-cap` and `t2-fan-full` show `active (exited)`; `t2-fan-curve` and
+   `t2-thermal-monitor` show `active (running)`. A service left out of the
+   selection shows as not found.
+
+2. Check what they set:
+
+   ```
+   journalctl -b -u t2-power-cap -u t2-fan-full -u t2-fan-curve
+   ```
+
+   - `t2-power-cap`: `CPU power limits now PL1=65 W PL2=65 W`.
+   - `t2-fan-full`: `fan1: manual, target 4400 RPM` on the Mac mini 2018.
+   - `t2-fan-curve`: `fan-curve: 1 fan(s) in ...`, followed by the curve
+     settings.
+
+3. After 5 minutes, check that `/var/log/t2-thermal-kit.log` has a line.
+
+### Change the selection
+
+Run `install.sh` again with the new options. The installer:
+
+- Stops and removes the units left out of the new selection.
+- Reloads `t2-power-cap` and `t2-fan-full`, which applies their settings
+  without passing through the firmware values, and restarts the other units.
+- Keeps the installed script directory unless `--prefix` is given.
+
+`t2-fan-full` and `t2-fan-curve` cannot run together.
+
+### Upgrade
+
+From a copy of the new version, run `install.sh` with the options of the
+current install. The settings file is kept. A setting added in the new version
+takes its default until it is added to the file.
 
 ## Settings
 
-`/etc/default/t2-thermal-kit`; `t2-thermal-kit.conf` documents every setting
-and its default. A setting missing from the file takes the default, so a file
-from an older version keeps working. Restart the affected service after an
-edit, for example `systemctl restart t2-fan-curve`.
+Settings are in `/etc/default/t2-thermal-kit`. `t2-thermal-kit.conf` in the
+repository documents every setting and its default. A setting missing from the
+file takes the default.
+
+To change a setting, edit the file and restart the service that uses it, for
+example:
+
+```
+systemctl restart t2-fan-curve
+```
 
 | Setting | Default | Used by |
 |---|---|---|
-| `PL1_W`, `PL2_W` | 65, 65 | power cap |
-| `PL1_RESTORE_W`, `PL2_RESTORE_W` | 100, 125 | power cap, on stop |
-| `FAN_RPM` | `max` | fixed fan speed, clamped to each fan's min and max |
-| `FAN_CURVE_LOW_C`, `FAN_CURVE_HIGH_C` | 50, 70 | fan curve |
-| `FAN_CURVE_HYST_C`, `FAN_CURVE_HOLD_S` | 3, 30 | fan curve |
-| `FAN_CURVE_STEP_DOWN_RPM`, `FAN_CURVE_INTERVAL` | 100, 2 | fan curve |
-| `FAN_WAIT_S`, `FAN_DIR` | 30, empty (search) | fan services |
-| `LOG`, `LOG_INTERVAL` | `/var/log/t2-thermal-kit.log`, 300 | monitor |
+| `PL1_W`, `PL2_W` | 65, 65 | `t2-power-cap` |
+| `PL1_RESTORE_W`, `PL2_RESTORE_W` | 100, 125 | `t2-power-cap`, on stop |
+| `FAN_RPM` | `max` | `t2-fan-full`, limited to each fan's minimum and maximum |
+| `FAN_CURVE_LOW_C`, `FAN_CURVE_HIGH_C` | 50, 70 | `t2-fan-curve` |
+| `FAN_CURVE_HYST_C`, `FAN_CURVE_HOLD_S` | 3, 30 | `t2-fan-curve` |
+| `FAN_CURVE_STEP_DOWN_RPM`, `FAN_CURVE_INTERVAL` | 100, 2 | `t2-fan-curve` |
+| `FAN_WAIT_S`, `FAN_DIR` | 30, empty (search) | `t2-fan-full`, `t2-fan-curve` |
+| `LOG`, `LOG_INTERVAL` | `/var/log/t2-thermal-kit.log`, 300 | `t2-thermal-monitor` |
 
 ## Fan curve
 
-`t2-fan-curve` reads the coretemp `Package id 0` temperature every
-`FAN_CURVE_INTERVAL` seconds and sets each fan between its own `fanN_min` and
-`fanN_max`:
+`t2-fan-curve` reads the CPU package temperature (coretemp `Package id 0`)
+every `FAN_CURVE_INTERVAL` seconds and sets each fan between its own minimum
+and maximum speed:
 
 - At or below `FAN_CURVE_LOW_C`: minimum. At or above `FAN_CURVE_HIGH_C`:
   maximum. Linear between.
 - Speed rises to the curve at once. It falls only after the temperature drops
   `FAN_CURVE_HYST_C` below the point that set the current speed and stays
-  there `FAN_CURVE_HOLD_S` seconds, by at most `FAN_CURVE_STEP_DOWN_RPM` per
-  interval. The hold keeps short load spikes from swinging the fan between the
-  curve and maximum; 0 disables it.
-- An unreadable temperature or a failed sysfs write sets every fan to maximum
-  until both work again; the fall from maximum then waits `FAN_CURVE_HOLD_S`
-  like any other.
-- On stop, including a crash of the daemon, the fans return to firmware
-  control (`ExecStopPost`). systemd restarts the daemon after 5 s, except on
-  exit status 3: no fan driver, or `macsmc_hwmon` `fan_control` off.
-- A kernel panic or power loss runs no stop action, and the SMC keeps the last
-  manual target. Unloading the driver also returns every fan to firmware
-  control.
+  there `FAN_CURVE_HOLD_S` seconds, and then by at most
+  `FAN_CURVE_STEP_DOWN_RPM` per interval. The hold keeps short load spikes
+  from swinging the fan between the curve and maximum; 0 disables it.
+- If the temperature cannot be read or a fan write fails, every fan runs at
+  maximum until both work again. The fall from maximum then waits
+  `FAN_CURVE_HOLD_S` like any other.
+- When the service stops, including a crash, the fans return to firmware
+  control. systemd restarts the service after 5 s, except when no fan driver
+  is found or `macsmc_hwmon` fan writes are off.
+- A kernel panic or power loss leaves the last manual speed in effect.
+  Unloading the fan driver returns every fan to firmware control.
 
-The CPU throttles itself at its own thermal limit whatever the fan does.
+The CPU throttles itself at its own thermal limit whatever the fan speed.
 
 ## Uninstall
+
+From the repository copy, run:
 
 ```
 ./install.sh --uninstall
 ```
 
-With nothing installed, it changes nothing. Otherwise it stops and removes every
-unit, which restores firmware fan control and the `*_RESTORE_W` power limits,
-and unmasks and starts `thermald` if the installer masked it. It removes
-`/etc/modprobe.d/t2-fan-control.conf` if the installer wrote it; a
-`macsmc_hwmon` `fan_control` already set stays set until reboot or module
-reload. `--fan-mode=none` removes the file the same way. The script directory
-comes from the installed units and is deleted only if it holds the
-`.t2-thermal-kit` marker. The settings file and the log stay.
+The installer:
 
-To stop one service: `systemctl disable --now t2-fan-curve` (or another unit).
-Stopping a service restores what it changed.
+- Stops and removes every unit, which restores firmware fan control and the
+  `PL1_RESTORE_W` and `PL2_RESTORE_W` power limits.
+- Unmasks and starts `thermald` if the installer masked it.
+- Removes `/etc/modprobe.d/t2-fan-control.conf` if the installer wrote it. A
+  `macsmc_hwmon` `fan_control` already set stays set until reboot or module
+  reload. Reinstalling with `--fan-mode=none` removes the file the same way.
+- Deletes the script directory, if it holds the installer's `.t2-thermal-kit`
+  marker file.
+- Keeps the settings file and the log.
+
+With nothing installed, it prints `t2-thermal-kit is not installed` and
+changes nothing.
+
+To stop one service and restore what it changed, disable it, for example:
+
+```
+systemctl disable --now t2-fan-curve
+```
+
+## Troubleshooting
+
+Read a service's messages with `journalctl -b -u <service>`.
+
+| Message or symptom | Corrective action |
+|---|---|
+| `t2-power-cap` failed: `no writable intel-rapl:0 powercap zone` | Load the RAPL driver with `modprobe intel_rapl_msr`, then `systemctl start t2-power-cap`. |
+| `t2-power-cap` failed: `power limits did not hold` | The firmware did not keep the written limits. Install with `--no-cap`. |
+| `t2-fan-full` failed or `t2-fan-curve` stopped: `Apple SMC fan control not found` | Install and load a [fan driver](#fan-driver), then start the service. If the driver loads late at boot, raise `FAN_WAIT_S`. |
+| `macsmc_hwmon fan_control is off` | Run `install.sh` again with fan mode `full` or `curve`, then start the service. |
+| `t2-fan-curve` keeps restarting with a message naming a setting | Correct that setting in `/etc/default/t2-thermal-kit`, then `systemctl restart t2-fan-curve`. |
+| `failsafe: ...; all fans to maximum` | The message gives the cause. For an unreadable temperature, load `coretemp`. The fans follow the curve again once the temperature reads and the writes succeed. |
+| `target changed outside the kit` | Another program writes the fan speed. Stop it; see the note on T2FanRD under [Fan driver](#fan-driver). |
+| A log field reads `-` | The source for that field is missing: load `coretemp` for `temp`, `intel_rapl_msr` for `PL1` and `avgW`, a fan driver for `fan`. |
 
 ## Log format
 
@@ -182,10 +248,11 @@ Stopping a service restores what it changed.
 2026-12-11 21:00:00 load=0.42 PL1=65W avgW=12 pkg=0 pkg_ms=0 cores=[0 0 0 0 0 0 ] temp=+48.0°C fan=1700
 ```
 
-`avgW` is the average package power since the previous line. `pkg` and
-`pkg_ms` are the package throttle count and total time; `cores` lists one
-throttle count per physical core. A field whose sysfs source is missing logs
-`-`.
+- `avgW`: average package power since the previous line.
+- `pkg`, `pkg_ms`: package throttle count and total throttle time.
+- `cores`: one throttle count per physical core.
+- `fan`: speed of the first fan, in RPM.
+- A field whose source is missing reads `-`.
 
 ## Testing
 

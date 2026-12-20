@@ -19,5 +19,5 @@ got1=$(( $(cat "$RAPL/constraint_0_power_limit_uw") / 1000000 ))
 got2=$(( $(cat "$RAPL/constraint_1_power_limit_uw") / 1000000 ))
 echo "CPU power limits now PL1=${got1} W PL2=${got2} W"
 if [ "$got1" != "$p1" ] || [ "$got2" != "$p2" ]; then
-  echo "limits did not take (firmware lock?)" >&2; exit 1
+  echo "power limits did not hold: requested PL1=${p1} W PL2=${p2} W" >&2; exit 1
 fi

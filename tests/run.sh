@@ -27,7 +27,8 @@ mksys() {
   f=$r/bus/acpi/devices/APP0001:00; mkdir -p "$f"
   echo 1700 > "$f/fan1_min"; echo 4400 > "$f/fan1_max"; echo 1800 > "$f/fan1_input"; echo 1700 > "$f/fan1_output"; echo 0 > "$f/fan1_manual"
   echo 1000 > "$f/fan2_min"; echo 5000 > "$f/fan2_max"; echo 1100 > "$f/fan2_input"; echo 1000 > "$f/fan2_output"; echo 0 > "$f/fan2_manual"
-  # The kit never writes fanN_min (the SMC minimum); min_untouched checks this date.
+  # The kit never writes fanN_min (the SMC minimum): Macmini8,1 rejects the
+  # write with EIO and other models are unverified. min_untouched checks this date.
   touch -d 2000-01-01 "$f"/fan*_min
   mkdir -p "$r/class/hwmon/hwmon0" "$r/class/hwmon/hwmon3"
   echo acpitz > "$r/class/hwmon/hwmon0/name"; echo 99000 > "$r/class/hwmon/hwmon0/temp1_input"

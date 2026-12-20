@@ -57,7 +57,7 @@ fan_dir() {
 wait_fan_dir() {
   local i=0
   until fan_dir; do
-    [ "$i" -ge "$FAN_WAIT_S" ] && { echo "Apple SMC fan control not found (is the applesmc or macsmc_hwmon driver loaded?)" >&2; return 1; }
+    [ "$i" -ge "$FAN_WAIT_S" ] && { echo "Apple SMC fan control not found after ${FAN_WAIT_S} s; load applesmc (applesmc-t2-dkms) or macsmc_hwmon" >&2; return 1; }
     sleep 1; i=$((i + 1))
   done
 }
