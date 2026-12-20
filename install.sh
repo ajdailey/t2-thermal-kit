@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Install, reconfigure or remove the t2-thermal-kit services. Run as root from
-# a checkout; a rerun with other options converges on the new selection.
+# a copy of the repository; a rerun with other options switches to the new
+# selection.
 # Fan modes full and curve write /etc/modprobe.d/t2-fan-control.conf, which
 # enables macsmc_hwmon fan writes on Linux 7.3 and later and sets kernel taint
 # flag U; --fan-mode=none and --uninstall remove it.
@@ -34,7 +35,7 @@ for a in "$@"; do
       LIBDIR=${a#--prefix=}; LIBDIR=${LIBDIR%"${LIBDIR##*[!/]}"}
       [ -n "$LIBDIR" ] || { echo "--prefix must be at least two levels deep: '/'" >&2; exit 2; } ;;
     --dry-run) DRY=1 ;;
-    -h|--help) sed -n '2,17p' "$0" | cut -c3-; exit 0 ;;
+    -h|--help) sed -n '2,18p' "$0" | cut -c3-; exit 0 ;;
     *) echo "unknown option: $a (see --help)" >&2; exit 2 ;;
   esac
 done

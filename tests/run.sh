@@ -432,6 +432,9 @@ out=$(inst --fan-mode=full)
 hasnt "fan_control Y: not written" "$out" "echo Y >"
 rm -rf "$R/sys/module" "$R/units"/* "$R/kit"
 inst --fan-mode=bogus >/dev/null; eq "bad fan mode rc" $? 2
+# --help prints a fixed line range of the header: the last option must be in it.
+has "help shows the last option" "$("$REPO/install.sh" --help)" "--dry-run"
+hasnt "help stops before the code" "$("$REPO/install.sh" --help)" "set -euo"
 inst --prefix=relative >/dev/null; eq "relative prefix rc" $? 2
 
 echo "== systemd units"
