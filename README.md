@@ -38,10 +38,18 @@ under Proxmox VE, kernel 7.0, with
 - Switching `--fan-mode` between `full` and `curve`.
 - `systemd-analyze verify` on the installed units.
 
-Fan control through the Linux 7.3 `macsmc_hwmon` driver is not yet run on
-hardware; it is tested against a fake sysfs tree (`tests/run.sh`). Other Intel
-T2 models are untested.
-The scripts read fan count and limits from sysfs and hard-code no model.
+The same Mac mini under kernel 7.3.8-1-pve with applesmc-t2-dkms v0.2.0
+(`macsmc_hwmon`):
+
+- The installer's modprobe file set `fan_control=1` when the module first
+  loaded.
+- `t2-fan-full` drove the fan through `macsmc_hwmon`.
+
+Not run on hardware under 7.3: `t2-fan-curve` and the installer setting
+`fan_control` on an already-loaded module, both tested against a fake sysfs
+tree (`tests/run.sh`), and fan control after suspend and resume. Other
+Intel T2 models are untested. The scripts read fan count and limits from sysfs
+and hard-code no model.
 
 ## Fan driver
 
